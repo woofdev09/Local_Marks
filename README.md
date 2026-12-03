@@ -22,7 +22,8 @@ Derived from the local-marker feature of Mazrim Raid Frames (MIT licence, see [L
 - Marks work on raid/party members, and on anyone while you have them targeted.
 - Marks last until you reload the UI or leave; they are not saved between sessions.
 - The panel shows 25 marks per page; use `<` `>` next to the mark name line to change page (only shown once you have more than 25). The Draw and Share windows page the same way.
-- Marks on raid/party members follow them by name. If you mark someone in your group who is out of render range (for example from a shared raid marks message), it waits and appears once they come into view.
+- Marks on raid/party members follow them by name. If you mark someone in your group who is out of render range, it waits and appears once they come into view.
+- To mark a group member who is out of view, type a raid marks message in any chat, e.g. `LM1;1/1;Bob=sk` for a skull on Bob (codes are listed under *Share* below). Several at once: `LM1;1/1;Bob=sk;Sue=he`.
 
 ## Draw your own mark
 
@@ -45,7 +46,8 @@ Click **Share...** in the panel (or type `marks share`), then:
 
 Click the text box, press Ctrl+A then Ctrl+C, and paste it into chat.
 
-- Raid marks are only accepted from someone in your raid/party, and only applied to players in your raid/party. Your own raid marks messages are ignored; your own design messages work (paste one to yourself to save it).
+- Raid marks are only accepted from someone in your raid/party, and only applied to players in your raid/party.
+- Your own raid marks messages apply to you too, but they add to your marks instead of replacing them. Your own design messages work too (paste one to yourself to save it).
 - **Receive shared: ON/OFF** in the panel turns receiving designs and raid marks on or off.
 - You can type raid marks by hand: `LM1;1/1;Name=code;Name=code`
   Built-in codes: `st` star, `he` heart, `di` diamond, `cr` cross, `ci` circle, `tr` triangle, `cw` crown, `sk` skull, `al` alert, `bo` bolt, `rv` revive, `bp` butterfly_pink, `bu` butterfly_white, `bk` butterfly_black, `rb` rainbow. A drawn mark uses its name, with spaces written as `_`.

@@ -8,7 +8,7 @@ local ADDON_ID = "Local_Marks"
 local addon = {
   name = "Local Marks",
   author = "Derived from Mazrim Raid Frames (MIT)",
-  version = "1.5",
+  version = "1.6",
   desc = "Local symbols above raid members. Target someone and click a mark. Draw and share your own. Type 'marks' in chat."
 }
 
@@ -1625,16 +1625,18 @@ local function teamNames()
 end
 
 local function receiveRaid(sender, part, total, body)
-  if not settings.accept then return end
   local me = playerName()
-  if me and sender:lower() == me:lower() then return end      -- your own paste
+  local own = me and sender:lower() == me:lower()             -- your own paste
+  if not own and not settings.accept then return end
   refreshRoster()
   local names = teamNames()
-  if not names[sender:lower()] and not memberIndex(sender) then
+  if not own and not names[sender:lower()] and not memberIndex(sender) then
     info("Ignored shared marks from " .. sender .. " (not in your group).")
     return
   end
-  if part == 1 then clearAll() end                             -- the sender's marks replace yours
+  -- Someone else's marks replace yours. Your own paste adds to (or changes) your marks
+  -- instead, so you can type  LM1;1/1;Name=code  to mark someone who is out of view.
+  if part == 1 and not own then clearAll() end
   local applied, queued, notHere, missing = 0, 0, 0, {}
   for entry in body:gmatch("[^;]+") do
     local who, code = entry:match("^([^=]+)=(.+)$")
@@ -1662,7 +1664,7 @@ local function receiveRaid(sender, part, total, body)
   end
   refreshRoster()
   rosterTimer = 0
-  local t = sender .. " shared marks"
+  local t = own and "Your marks" or (sender .. " shared marks")
   if total > 1 then t = t .. " (part " .. part .. " of " .. total .. ")" end
   t = t .. ": " .. applied .. " applied"
   if queued > 0 then t = t .. ", " .. queued .. " waiting until they're in view" end
