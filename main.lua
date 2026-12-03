@@ -1634,9 +1634,9 @@ local function receiveRaid(sender, part, total, body)
     info("Ignored shared marks from " .. sender .. " (not in your group).")
     return
   end
-  -- Someone else's marks replace yours. Your own paste adds to (or changes) your marks
-  -- instead, so you can type  LM1;1/1;Name=code  to mark someone who is out of view.
-  if part == 1 and not own then clearAll() end
+  -- The message replaces everyone's marks, yours included, so the whole group ends up
+  -- with the same marks. Group members out of view are queued until they load.
+  if part == 1 then clearAll() end
   local applied, queued, notHere, missing = 0, 0, 0, {}
   for entry in body:gmatch("[^;]+") do
     local who, code = entry:match("^([^=]+)=(.+)$")
