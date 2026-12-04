@@ -1,4 +1,4 @@
--- Local Marks  (v1.5, lightweight)
+-- Local Marks  (v1.7, lightweight)
 -- Put symbols above raid/party members (or your target). Only you can see them.
 -- Derived from the local-marker part of Mazrim Raid Frames (MIT licence, see LICENSE.txt).
 -- Folder name must be exactly: Local_Marks
@@ -7,9 +7,10 @@ local api = require("api")
 local ADDON_ID = "Local_Marks"
 local addon = {
   name = "Local Marks",
-  author = "Derived from Mazrim Raid Frames (MIT)",
-  version = "1.6",
-  desc = "Local symbols above raid members. Target someone and click a mark. Draw and share your own. Type 'marks' in chat."
+  author = "Woof & Mazrim",   -- derived from Mazrim Raid Frames (MIT), see LICENSE.txt
+  version = "1.7",
+  -- keep author and desc short: the Addons list shows each on one line and long text overlaps
+  desc = "Private marks above raid members. Type 'marks' in chat."
 }
 
 local MAX_MARKS = 50
