@@ -1,4 +1,4 @@
--- Local Marks  (v1.9, lightweight)
+-- Local Marks  (v1.10, lightweight)
 -- Put symbols above raid/party members (or your target). Only you can see them.
 -- Derived from the local-marker part of Mazrim Raid Frames (MIT licence, see LICENSE.txt).
 -- Folder name must be exactly: Local_Marks
@@ -8,7 +8,7 @@ local ADDON_ID = "Local_Marks"
 local addon = {
   name = "Local Marks",
   author = "Woof & Mazrim",   -- derived from Mazrim Raid Frames (MIT), see LICENSE.txt
-  version = "1.9",
+  version = "1.10",
   -- keep author and desc short: the Addons list shows each on one line and long text overlaps
   desc = "Private marks above raid members. Type 'marks' in chat."
 }
@@ -18,12 +18,15 @@ local MAX_CUSTOM = 100        -- how many drawn marks can be saved
 local GRID = 11               -- built-in marks are GRID x GRID pixels
 local DRAW_GRID = 15          -- marks you draw can be up to DRAW_GRID x DRAW_GRID
 local PX = 3                  -- screen pixels per mark pixel
-local ROSTER_MS = 2000        -- roster re-read interval (also re-read instantly when the group changes)
-local TOKEN_RECHECK_MS = 750  -- how long a verified raid slot is trusted
-local PER_FRAME = 10          -- max marks re-positioned per frame
-local IDLE_VISITS = 3         -- off-screen marks are checked this many cycles less often
-local RISE_MIN, RISE_MAX, RISE_STEP, RISE_DEFAULT = 30, 250, 6, 90
-local SCALE_MIN, SCALE_MAX, SCALE_STEP, SCALE_DEFAULT = 50, 250, 10, 100   -- mark size, % of PX
+-- Lua allows at most 200 locals in this file's main chunk, so related constants live in tables.
+local TUNE = {
+  ROSTER_MS = 2000,           -- roster re-read interval (also re-read instantly when the group changes)
+  TOKEN_RECHECK_MS = 750,     -- how long a verified raid slot is trusted
+  PER_FRAME = 10,             -- max marks re-positioned per frame
+  IDLE_VISITS = 3,            -- off-screen marks are checked this many cycles less often
+}
+local RISE = { MIN = 30, MAX = 250, STEP = 6, DEFAULT = 90 }           -- mark height above the player
+local SCALE = { MIN = 50, MAX = 250, STEP = 10, DEFAULT = 100, px = PX } -- mark size in % of PX; px = current
 
 -- ========================= MARK SHAPES =========================
 -- id: unique name | code: 2-letter name used in shared messages (unique) | label: shown in the panel
@@ -200,17 +203,14 @@ local function buildRects(def)
   def.rects = rects
 end
 
--- Screen pixels per mark pixel over players, after the Bigger/Smaller scale.
-local markPx = PX
-
 -- size = grid the mark was drawn on (11 or 15). Marks are centred over the player and
 -- grow upward (bigger drawings or a bigger scale), so their bottom edge always sits
 -- where an unscaled 11x11 mark's does.
 local function setSize(def, size)
   def.size = size
-  def.extent = math.ceil(size * markPx) + 4
+  def.extent = math.ceil(size * SCALE.px) + 4
   def.half = math.floor(def.extent / 2)
-  def.lift = math.floor(size * markPx + 0.5) - GRID * PX
+  def.lift = math.floor(size * SCALE.px + 0.5) - GRID * PX
 end
 
 local BUILTIN_IDS = {}
@@ -369,12 +369,12 @@ local function loadSettings()
   end
   settings = s
   local rise = tonumber(settings.rise)
-  if not rise or rise < RISE_MIN or rise > RISE_MAX then rise = RISE_DEFAULT end
+  if not rise or rise < RISE.MIN or rise > RISE.MAX then rise = RISE.DEFAULT end
   settings.rise = rise
   local scale = tonumber(settings.scale)
-  if not scale or scale < SCALE_MIN or scale > SCALE_MAX then scale = SCALE_DEFAULT end
+  if not scale or scale < SCALE.MIN or scale > SCALE.MAX then scale = SCALE.DEFAULT end
   settings.scale = scale
-  markPx = PX * scale / 100
+  SCALE.px = PX * scale / 100
   for _, d in ipairs(BUILTIN) do setSize(d, GRID) end
   local a = settings.accept
   settings.accept = not (a == false or a == 0 or a == "false")   -- read shared messages (default on)
@@ -427,7 +427,7 @@ local function paintSurface(s, def)
     call(s.root, "SetExtent", def.extent, def.extent)
     s.extent = def.extent
   end
-  return paintRects(s, s.root, def, 2, 2, markPx, "background")
+  return paintRects(s, s.root, def, 2, 2, SCALE.px, "background")
 end
 
 local function moveSurface(s, x, y)
@@ -599,16 +599,16 @@ local function currentTargetId()
   return targetCached
 end
 
--- A raid slot is verified once and trusted for TOKEN_RECHECK_MS.
+-- A raid slot is verified once and trusted for TUNE.TOKEN_RECHECK_MS.
 -- "target" is never cached because the target can change any frame.
 local function resolveToken(mark)
   local token = roster[mark.id]
   if token then
     if unitId(token) == mark.id then
-      mark.token, mark.tokenVer, mark.tokenUntil = token, rosterVersion, clock + TOKEN_RECHECK_MS
+      mark.token, mark.tokenVer, mark.tokenUntil = token, rosterVersion, clock + TUNE.TOKEN_RECHECK_MS
       return token
     end
-    rosterTimer = ROSTER_MS          -- roster looks stale: re-read it next frame
+    rosterTimer = TUNE.ROSTER_MS          -- roster looks stale: re-read it next frame
   elseif currentTargetId() == mark.id then
     mark.token = "target"
     return "target"
@@ -628,7 +628,7 @@ local function updateMark(mark)
   if token then x, y, z = screenPos(token) end
   if not x or z < 0 then
     hideMark(mark)
-    mark.idle = IDLE_VISITS
+    mark.idle = TUNE.IDLE_VISITS
     return
   end
   local s = acquireSurface(mark)
@@ -643,7 +643,7 @@ end
 
 local function sample()
   local n = #order
-  for _ = 1, (n < PER_FRAME) and n or PER_FRAME do
+  for _ = 1, (n < TUNE.PER_FRAME) and n or TUNE.PER_FRAME do
     if cursor > n then cursor = 1 end
     local mark = marks[order[cursor]]
     cursor = cursor + 1
@@ -663,7 +663,7 @@ local function onUpdateInner(dt)
   frameNo = frameNo + 1
   clock = clock + (finite(dt) and dt or 0)
   rosterTimer = rosterTimer + (finite(dt) and dt or 0)
-  if rosterTimer >= ROSTER_MS then
+  if rosterTimer >= TUNE.ROSTER_MS then
     rosterTimer = 0
     refreshRoster()
   end
@@ -705,20 +705,20 @@ local function clearTarget()
 end
 
 local function changeRise(delta)
-  settings.rise = math.max(RISE_MIN, math.min(RISE_MAX, settings.rise + delta))
+  settings.rise = math.max(RISE.MIN, math.min(RISE.MAX, settings.rise + delta))
   for i = 1, #pool do pool[i].x, pool[i].y = nil, nil end
   saveSettings()
   info("Mark height: " .. settings.rise)
 end
 
 local function changeScale(delta)
-  local scale = math.max(SCALE_MIN, math.min(SCALE_MAX, settings.scale + delta))
+  local scale = math.max(SCALE.MIN, math.min(SCALE.MAX, settings.scale + delta))
   if scale == settings.scale then
     info(delta > 0 and "Marks are already at the biggest size." or "Marks are already at the smallest size.")
     return
   end
   settings.scale = scale
-  markPx = PX * scale / 100
+  SCALE.px = PX * scale / 100
   for _, d in ipairs(ALL) do setSize(d, d.size) end
   for i = 1, #pool do
     local s = pool[i]
@@ -731,7 +731,7 @@ end
 -- ---------- UI ----------
 -- Only the small toggle button exists at load. The panel (and its previews) and the
 -- Draw window are built the first time you open them, so they cost nothing until then.
-local COLS, BTN, GAP = 5, 40, 4
+local GRIDL = { COLS = 5, BTN = 40, GAP = 4 }   -- panel mark grid: columns, button size, gap
 
 local function skin(btn) pcall(ApplyButtonSkin, btn, BUTTON_BASIC.DEFAULT) end
 local function buttonText(btn, text, size)
@@ -839,20 +839,19 @@ for y = 1, DRAW_GRID do
   for x = 1, DRAW_GRID do ed.grid[y][x] = 0 end
 end
 
-local CELL, PITCH = 14, 15
-local CANVAS = DRAW_GRID * PITCH - 1
-local SW, SP = 20, 22                     -- swatch size / pitch
-local LB, LP = 32, 34                     -- load-button size / pitch
-local ED_X, ED_Y = 10, 32                 -- canvas top-left
-local PAL_X = ED_X + CANVAS + 10
-local ED_W = PAL_X + 2 * SP - 2 + 10
-local ED_HINT = "Click or Shift + sweep to paint."
-ed.cols = math.floor((ED_W - 20 - scroller.SPACE + (LP - LB)) / LP)
+-- Draw window layout (EDG.LB/EDG.LP and EDG.ED_W are shared with the Share window)
+local EDG = { CELL = 14, PITCH = 15, SW = 20, SP = 22,      -- canvas cell size / pitch, swatch size / pitch
+              LB = 32, LP = 34, ED_X = 10, ED_Y = 32,         -- load-button size / pitch, canvas top-left
+              ED_HINT = "Click or Shift + sweep to paint.",
+              EMPTY_A = {0.17, 0.18, 0.20}, EMPTY_B = {0.23, 0.24, 0.26} }
+EDG.CANVAS = DRAW_GRID * EDG.PITCH - 1
+EDG.PAL_X = EDG.ED_X + EDG.CANVAS + 10
+EDG.ED_W = EDG.PAL_X + 2 * EDG.SP - 2 + 10
+ed.cols = math.floor((EDG.ED_W - 20 - scroller.SPACE + (EDG.LP - EDG.LB)) / EDG.LP)
 ed.vis = 3                                -- rows shown in the load grid
 ed.per = ed.cols * ed.vis
-local EMPTY_A, EMPTY_B = {0.17, 0.18, 0.20}, {0.23, 0.24, 0.26}
 
-local function edMsg(text) if ed.msg then ed.msg:SetText(text or ED_HINT) end end
+local function edMsg(text) if ed.msg then ed.msg:SetText(text or EDG.ED_HINT) end end
 
 local function refreshInfo()
   if not ed.info then return end
@@ -864,7 +863,7 @@ end
 -- y positions of the rows under the canvas (shared by build and layout)
 local function edRows()
   local r = {}
-  r.info = ED_Y + math.max(CANVAS, 9 * SP) + 6
+  r.info = EDG.ED_Y + math.max(EDG.CANVAS, 9 * EDG.SP) + 6
   r.mode = r.info + 16
   r.name = r.mode + 22
   r.btn = r.name + 28
@@ -876,7 +875,7 @@ end
 local function cellColour(x, y)
   local idx = ed.grid[y][x]
   if idx > 0 then return BRUSHES[idx].c end
-  return ((x + y) % 2 == 0) and EMPTY_A or EMPTY_B
+  return ((x + y) % 2 == 0) and EDG.EMPTY_A or EDG.EMPTY_B
 end
 
 local function setCell(x, y, idx)
@@ -1102,9 +1101,9 @@ local function makeEdit(id, parent, x, y, w, h, maxLen)
 end
 
 local function newLoader(i)
-  local b = makeFlatButton("lm_ed_load_" .. i, ed.window, 0, 0, LB, LB)
+  local b = makeFlatButton("lm_ed_load_" .. i, ed.window, 0, 0, EDG.LB, EDG.LB)
   local okb, back = call(b, "CreateColorDrawable", 0.5, 0.52, 0.55, 1, "background")
-  if okb and back then placePart(back, b, 0, 0, LB, LB) end
+  if okb and back then placePart(back, b, 0, 0, EDG.LB, EDG.LB) end
   local l = { btn = b, parts = {}, inks = {}, nparts = 0 }
   scroller.wheel(b, ed.scroll)
   b:SetHandler("OnClick", function() stopDrag() local d = ALL[ed.first + i] if d then loadForEditing(d) end end)
@@ -1125,25 +1124,25 @@ function layoutEditor()
   ed.first = first
   local count = math.min(ed.per, #ALL - first)
   local rows = math.min(total, ed.vis)
-  scroller.place(ed.scroll, win, ED_W - 10 - scroller.W, loadY, rows * LP - (LP - LB), row, maxRow, ed.vis, total)
+  scroller.place(ed.scroll, win, EDG.ED_W - 10 - scroller.W, loadY, rows * EDG.LP - (EDG.LP - EDG.LB), row, maxRow, ed.vis, total)
   for i = 1, count do
     local def = ALL[first + i]
     local l = ed.loaders[i] or newLoader(i)
     local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
-    place(l.btn, win, ED_X + col * LP, loadY + row * LP)
-    local off = math.floor((LB - def.size * 2) / 2)    -- 2px per mark pixel, centred
+    place(l.btn, win, EDG.ED_X + col * EDG.LP, loadY + row * EDG.LP)
+    local off = math.floor((EDG.LB - def.size * 2) / 2)    -- 2px per mark pixel, centred
     paintRects(l, l.btn, def, off, off, 2, "overlay")
     call(l.btn, "Show", true)
   end
   for i = count + 1, #ed.loaders do call(ed.loaders[i].btn, "Show", false) end
-  local msgY = loadY + rows * LP + 4
+  local msgY = loadY + rows * EDG.LP + 4
   place(ed.msg, win, 10, msgY)
-  call(win, "SetExtent", ED_W, msgY + 22)
+  call(win, "SetExtent", EDG.ED_W, msgY + 22)
 end
 
 local function buildEditor()
   local win = api.Interface:CreateEmptyWindow("lm_editor")
-  win:SetExtent(ED_W, 400)
+  win:SetExtent(EDG.ED_W, 400)
   pcall(function() win:Clickable(true) end)
   pcall(function() win:EnablePick(true) end)
   addBackground(win)
@@ -1152,19 +1151,19 @@ local function buildEditor()
   pcall(function() win:SetHandler("OnMouseUp", stopDrag) end)
 
   makeLabel("lm_ed_title", win, 10, 8, 150, 14, "Draw a Mark")
-  makeTextButton("lm_ed_close", win, ED_W - 36, 5, 24, 20, "x", function() ui.setEditorOpen(false) end)
+  makeTextButton("lm_ed_close", win, EDG.ED_W - 36, 5, 24, 20, "x", function() ui.setEditorOpen(false) end)
 
   -- canvas: dark backing shows through the 1px gaps as grid lines
   local okc, back = call(win, "CreateColorDrawable", 0.02, 0.02, 0.03, 1, "background")
-  if okc and back then placePart(back, win, ED_X - 1, ED_Y - 1, CANVAS + 2, CANVAS + 2) end
+  if okc and back then placePart(back, win, EDG.ED_X - 1, EDG.ED_Y - 1, EDG.CANVAS + 2, EDG.CANVAS + 2) end
   for y = 1, DRAW_GRID do
     ed.cells[y] = {}
     for x = 1, DRAW_GRID do
       local b = makeFlatButton("lm_ed_cell_" .. y .. "_" .. x, win,
-        ED_X + (x - 1) * PITCH, ED_Y + (y - 1) * PITCH, CELL, CELL)
+        EDG.ED_X + (x - 1) * EDG.PITCH, EDG.ED_Y + (y - 1) * EDG.PITCH, EDG.CELL, EDG.CELL)
       local c = cellColour(x, y)
       local okf, fill = call(b, "CreateColorDrawable", c[1], c[2], c[3], 1, "background")
-      if okf and fill then placePart(fill, b, 0, 0, CELL, CELL) end
+      if okf and fill then placePart(fill, b, 0, 0, EDG.CELL, EDG.CELL) end
       ed.cells[y][x] = { btn = b, fill = fill }
       local cx, cy = x, y
       b:SetHandler("OnClick", function() setCell(cx, cy, ed.brush) stopDrag() end)
@@ -1179,39 +1178,39 @@ local function buildEditor()
   -- colour swatches (2 columns) + eraser
   for i, brush in ipairs(BRUSHES) do
     local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
-    local b = makeFlatButton("lm_ed_sw_" .. i, win, PAL_X + col * SP, ED_Y + row * SP, SW, SW)
+    local b = makeFlatButton("lm_ed_sw_" .. i, win, EDG.PAL_X + col * EDG.SP, EDG.ED_Y + row * EDG.SP, EDG.SW, EDG.SW)
     local okr, frame = call(b, "CreateColorDrawable", 0, 0, 0, 1, "background")
-    if okr and frame then placePart(frame, b, 0, 0, SW, SW) end
+    if okr and frame then placePart(frame, b, 0, 0, EDG.SW, EDG.SW) end
     local c = brush.c
     local okf, fill = call(b, "CreateColorDrawable", c[1], c[2], c[3], 1, "overlay")
-    if okf and fill then placePart(fill, b, 3, 3, SW - 6, SW - 6) end
+    if okf and fill then placePart(fill, b, 3, 3, EDG.SW - 6, EDG.SW - 6) end
     ed.swatches[i] = { btn = b, frame = frame }
     b:SetHandler("OnClick", function() stopDrag() selectBrush(i) end)
     b:SetHandler("OnEnter", function() edMsg(brush.name) end)
     b:SetHandler("OnLeave", function() edMsg() end)
   end
-  makeTextButton("lm_ed_erase", win, PAL_X, ED_Y + 8 * SP, 2 * SP - 2, SW, "Erase",
+  makeTextButton("lm_ed_erase", win, EDG.PAL_X, EDG.ED_Y + 8 * EDG.SP, 2 * EDG.SP - 2, EDG.SW, "Erase",
     function() stopDrag() selectBrush(0) end, 11)
 
   local rows = edRows()
   local nameY, btnY = rows.name, rows.btn
-  ed.info = makeLabel("lm_ed_info", win, 10, rows.info, ED_W - 20, 12, "")
-  ed.mode = makeLabel("lm_ed_mode", win, 10, rows.mode, ED_W - 20, 12, "")
+  ed.info = makeLabel("lm_ed_info", win, 10, rows.info, EDG.ED_W - 20, 12, "")
+  ed.mode = makeLabel("lm_ed_mode", win, 10, rows.mode, EDG.ED_W - 20, 12, "")
 
   makeLabel("lm_ed_name_lbl", win, 10, nameY + 3, 40, 12, "Name")
-  local editX, editW = 52, ED_W - 62
+  local editX, editW = 52, EDG.ED_W - 62
   local okp, plate = call(win, "CreateColorDrawable", 0.14, 0.16, 0.20, 1, "background")
   if okp and plate then placePart(plate, win, editX - 3, nameY - 1, editW + 6, 24) end
   ed.nameEdit = makeEdit("lm_ed_name", win, editX, nameY, editW, 22)
 
-  local bw = math.floor((ED_W - 20 - 8) / 3)
+  local bw = math.floor((EDG.ED_W - 20 - 8) / 3)
   makeTextButton("lm_ed_new", win, 10, btnY, bw, 24, "New", function() stopDrag() newDrawing() end)
   makeTextButton("lm_ed_save", win, 14 + bw, btnY, bw, 24, "Save", function() stopDrag() saveDrawing() end)
   makeTextButton("lm_ed_delete", win, 18 + 2 * bw, btnY, bw, 24, "Delete", function() stopDrag() deleteDrawing() end)
 
-  makeLabel("lm_ed_load_lbl", win, 10, rows.loadLbl, ED_W - 20, 12, "Load a mark to edit or copy (scroll for more):")
+  makeLabel("lm_ed_load_lbl", win, 10, rows.loadLbl, EDG.ED_W - 20, 12, "Load a mark to edit or copy (scroll for more):")
   ed.scroll = scroller.make("lm_ed_sc", win, ed, ed.cols, ed.vis, layoutEditor)
-  ed.msg = makeLabel("lm_ed_msg", win, 10, 0, ED_W - 20, 11, ED_HINT)
+  ed.msg = makeLabel("lm_ed_msg", win, 10, 0, EDG.ED_W - 20, 11, EDG.ED_HINT)
 
   selectBrush(ed.brush)
   layoutEditor()
@@ -1231,7 +1230,7 @@ local function positionSide(win, w)
     anchor(win, "TOPLEFT", panel, "TOPRIGHT", 4, 0)
   end
 end
-local function positionEditor() positionSide(ed.window, ED_W) end
+local function positionEditor() positionSide(ed.window, EDG.ED_W) end
 
 -- ===================== SHARING =====================
 -- Messages (you paste them into chat yourself; everyone with Local Marks reads them).
@@ -1431,8 +1430,8 @@ end
 
 -- ---------- Share window ----------
 local sh = { loaders = {}, lines = {}, page = 1, first = 0 }
-local SH_W = 300
-sh.cols = math.floor((SH_W - 20 - scroller.SPACE + (LP - LB)) / LP)
+sh.SH_W = 300
+sh.cols = math.floor((sh.SH_W - 20 - scroller.SPACE + (EDG.LP - EDG.LB)) / EDG.LP)
 sh.vis = 3                                -- rows shown in the pick grid
 sh.per = sh.cols * sh.vis
 sh.grid = { row = 0 }                     -- scroll state for the pick grid
@@ -1500,9 +1499,9 @@ local function shareRaid()
 end
 
 local function newShareLoader(i)
-  local b = makeFlatButton("lm_sh_load_" .. i, sh.window, 0, 0, LB, LB)
+  local b = makeFlatButton("lm_sh_load_" .. i, sh.window, 0, 0, EDG.LB, EDG.LB)
   local okb, back = call(b, "CreateColorDrawable", 0.5, 0.52, 0.55, 1, "background")
-  if okb and back then placePart(back, b, 0, 0, LB, LB) end
+  if okb and back then placePart(back, b, 0, 0, EDG.LB, EDG.LB) end
   local l = { btn = b, back = okb and back or nil, parts = {}, inks = {}, nparts = 0 }
   scroller.wheel(b, sh.scroll)
   b:SetHandler("OnClick", function()
@@ -1522,67 +1521,67 @@ local function layoutShare()
   sh.first = first
   local count = math.min(sh.per, #ALL - first)
   local rows = math.min(total, sh.vis)
-  scroller.place(sh.scroll, win, SH_W - 10 - scroller.W, gridY, rows * LP - (LP - LB), row, maxRow, sh.vis, total)
+  scroller.place(sh.scroll, win, sh.SH_W - 10 - scroller.W, gridY, rows * EDG.LP - (EDG.LP - EDG.LB), row, maxRow, sh.vis, total)
   for i = 1, count do
     local def = ALL[first + i]
     local l = sh.loaders[i] or newShareLoader(i)
     local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
-    place(l.btn, win, 10 + col * LP, gridY + row * LP)
-    local off = math.floor((LB - def.size * 2) / 2)
+    place(l.btn, win, 10 + col * EDG.LP, gridY + row * EDG.LP)
+    local off = math.floor((EDG.LB - def.size * 2) / 2)
     paintRects(l, l.btn, def, off, off, 2, "overlay")
     call(l.btn, "Show", true)
   end
   for i = count + 1, #sh.loaders do call(sh.loaders[i].btn, "Show", false) end
   if sh.selected and not DEF_BY_ID[sh.selected] then sh.selected = nil end
 
-  local selY = gridY + rows * LP + 4
+  local selY = gridY + rows * EDG.LP + 4
   local btnY = selY + 20
   local pageY = btnY + 32
   local editY = pageY + 22
   local hintY = editY + 30
   local msgY = hintY + 18
   place(sh.sel, win, 10, selY)
-  local bw = math.floor((SH_W - 20 - 8) / 2)
+  local bw = math.floor((sh.SH_W - 20 - 8) / 2)
   place(sh.bDesign, win, 10, btnY)
   place(sh.bRaid, win, 18 + bw, btnY)
   place(sh.pageLbl, win, 10, pageY + 2)
-  place(sh.prev, win, SH_W - 62, pageY)
-  place(sh.next, win, SH_W - 34, pageY)
-  if sh.plate then placePart(sh.plate, win, 7, editY - 1, SH_W - 14, 24) end
+  place(sh.prev, win, sh.SH_W - 62, pageY)
+  place(sh.next, win, sh.SH_W - 34, pageY)
+  if sh.plate then placePart(sh.plate, win, 7, editY - 1, sh.SH_W - 14, 24) end
   if sh.edit then place(sh.edit, win, 10, editY) end
   place(sh.hint, win, 10, hintY)
   place(sh.msg, win, 10, msgY)
-  call(win, "SetExtent", SH_W, msgY + 22)
+  call(win, "SetExtent", sh.SH_W, msgY + 22)
   refreshSelection()
 end
 
 local function buildShare()
   local win = api.Interface:CreateEmptyWindow("lm_share")
-  win:SetExtent(SH_W, 300)
+  win:SetExtent(sh.SH_W, 300)
   pcall(function() win:Clickable(true) end)
   pcall(function() win:EnablePick(true) end)
   addBackground(win)
   sh.window = win
 
   makeLabel("lm_sh_title", win, 10, 8, 150, 14, "Share")
-  makeTextButton("lm_sh_close", win, SH_W - 36, 5, 24, 20, "x", function() ui.setShareOpen(false) end)
-  makeLabel("lm_sh_pick", win, 10, 32, SH_W - 20, 12, "Pick a mark (scroll for more):")
+  makeTextButton("lm_sh_close", win, sh.SH_W - 36, 5, 24, 20, "x", function() ui.setShareOpen(false) end)
+  makeLabel("lm_sh_pick", win, 10, 32, sh.SH_W - 20, 12, "Pick a mark (scroll for more):")
   sh.scroll = scroller.make("lm_sh_sc", win, sh.grid, sh.cols, sh.vis, function() layoutShare() end)
-  sh.sel = makeLabel("lm_sh_sel", win, 10, 0, SH_W - 20, 12, "")
+  sh.sel = makeLabel("lm_sh_sel", win, 10, 0, sh.SH_W - 20, 12, "")
 
-  local bw = math.floor((SH_W - 20 - 8) / 2)
+  local bw = math.floor((sh.SH_W - 20 - 8) / 2)
   sh.bDesign = makeTextButton("lm_sh_design", win, 0, 0, bw, 24, "Share design", shareDesign, 11)
   sh.bRaid = makeTextButton("lm_sh_raid", win, 0, 0, bw, 24, "Share raid marks", shareRaid, 11)
 
-  sh.pageLbl = makeLabel("lm_sh_page", win, 0, 0, SH_W - 80, 12, "Message")
+  sh.pageLbl = makeLabel("lm_sh_page", win, 0, 0, sh.SH_W - 80, 12, "Message")
   sh.prev = makeTextButton("lm_sh_prev", win, 0, 0, 24, 20, "<", function() turnPage(-1) end)
   sh.next = makeTextButton("lm_sh_next", win, 0, 0, 24, 20, ">", function() turnPage(1) end)
   local okp, plate = call(win, "CreateColorDrawable", 0.14, 0.16, 0.20, 1, "background")
   if okp and plate then sh.plate = plate end
-  sh.edit = makeEdit("lm_sh_edit", win, 10, 0, SH_W - 20, 22, 200)
-  sh.hint = makeLabel("lm_sh_hint", win, 10, 0, SH_W - 20, 11,
+  sh.edit = makeEdit("lm_sh_edit", win, 10, 0, sh.SH_W - 20, 22, 200)
+  sh.hint = makeLabel("lm_sh_hint", win, 10, 0, sh.SH_W - 20, 11,
     "Click the box, press Ctrl+A, Ctrl+C, then paste it in chat.")
-  sh.msg = makeLabel("lm_sh_msg", win, 10, 0, SH_W - 20, 11, "")
+  sh.msg = makeLabel("lm_sh_msg", win, 10, 0, sh.SH_W - 20, 11, "")
 
   showLines({})
   layoutShare()
@@ -1591,7 +1590,7 @@ end
 
 -- ---------- receiving a shared design: Save popup ----------
 local pop = { queue = {}, n = 0 }
-local POP_W = 240
+pop.POP_W = 240
 
 local function popupShowNext()
   local e = table.remove(pop.queue, 1)
@@ -1644,20 +1643,20 @@ local function buildPopup()
   addBackground(win)
   anchor(win, "TOP", "UIParent", "TOP", 0, 160)
   pop.window = win
-  makeLabel("lm_pop_title", win, 10, 8, POP_W - 20, 14, "Local Marks: shared mark")
-  pop.from = makeLabel("lm_pop_from", win, 10, 30, POP_W - 20, 12, "")
+  makeLabel("lm_pop_title", win, 10, 8, pop.POP_W - 20, 14, "Local Marks: shared mark")
+  pop.from = makeLabel("lm_pop_from", win, 10, 30, pop.POP_W - 20, 12, "")
   local pv = DRAW_GRID * PX + 6
-  local pvX, pvY = math.floor((POP_W - pv) / 2), 52
+  local pvX, pvY = math.floor((pop.POP_W - pv) / 2), 52
   local okb, back = call(win, "CreateColorDrawable", 0.5, 0.52, 0.55, 1, "background")
   if okb and back then placePart(back, win, pvX, pvY, pv, pv) end
   pop.artX, pop.artY = pvX + 3, pvY + 3
   pop.art = { parts = {}, inks = {}, nparts = 0 }
-  pop.note = makeLabel("lm_pop_note", win, 10, pvY + pv + 6, POP_W - 20, 11, "")
+  pop.note = makeLabel("lm_pop_note", win, 10, pvY + pv + 6, pop.POP_W - 20, 11, "")
   local by = pvY + pv + 26
-  local half = math.floor((POP_W - 28) / 2)
+  local half = math.floor((pop.POP_W - 28) / 2)
   pop.save = makeTextButton("lm_pop_save", win, 10, by, half, 24, "Save", popupSave)
   makeTextButton("lm_pop_no", win, 18 + half, by, half, 24, "No", popupShowNext)
-  win:SetExtent(POP_W, by + 34)
+  win:SetExtent(pop.POP_W, by + 34)
   win:Show(false)
 end
 
@@ -1770,7 +1769,7 @@ end
 local function newPicker(i)
   local b = api.Interface:CreateWidget("button", "lm_pick_" .. i, ui.panel)
   skin(b)
-  b:SetExtent(BTN, BTN)
+  b:SetExtent(GRIDL.BTN, GRIDL.BTN)
   -- pixel preview inside the button (2px per shape pixel on a grey backing, sized in layoutPanel)
   local ok, back = call(b, "CreateColorDrawable", 0.5, 0.52, 0.55, 1, "overlay")
   local p = { btn = b, back = ok and back or nil, parts = {}, inks = {}, nparts = 0 }
@@ -1784,18 +1783,18 @@ end
 
 -- Lays out the visible rows of the mark grid (ui.VIS rows, scrolls) and the rows below it.
 ui.VIS = 5                                -- rows of marks shown in the panel
-ui.PER = COLS * ui.VIS
+ui.PER = GRIDL.COLS * ui.VIS
 ui.row = 0
-ui.W = COLS * BTN + (COLS - 1) * GAP + 16 + scroller.SPACE
+ui.W = GRIDL.COLS * GRIDL.BTN + (GRIDL.COLS - 1) * GRIDL.GAP + 16 + scroller.SPACE
 local function layoutPanel()
   local panel = ui.panel
   if not panel then return end
-  local row, maxRow, first, total = scroller.clamp(ui, COLS, ui.VIS)
+  local row, maxRow, first, total = scroller.clamp(ui, GRIDL.COLS, ui.VIS)
   ui.first = first
   local count = math.min(ui.PER, #ALL - first)
   local rows = math.min(total, ui.VIS)
-  local gridW = COLS * BTN + (COLS - 1) * GAP
-  local gridH = rows * BTN + (rows - 1) * GAP
+  local gridW = GRIDL.COLS * GRIDL.BTN + (GRIDL.COLS - 1) * GRIDL.GAP
+  local gridH = rows * GRIDL.BTN + (rows - 1) * GRIDL.GAP
   local W = ui.W
   local gridY = 30
   local hoverY = gridY + gridH + 4
@@ -1811,10 +1810,10 @@ local function layoutPanel()
   for i = 1, count do
     local def = ALL[first + i]
     local p = ui.pickers[i] or newPicker(i)
-    local col, row = (i - 1) % COLS, math.floor((i - 1) / COLS)
-    place(p.btn, panel, 8 + col * (BTN + GAP), gridY + row * (BTN + GAP))
+    local col, row = (i - 1) % GRIDL.COLS, math.floor((i - 1) / GRIDL.COLS)
+    place(p.btn, panel, 8 + col * (GRIDL.BTN + GRIDL.GAP), gridY + row * (GRIDL.BTN + GRIDL.GAP))
     local art = def.size * 2                          -- 22px for 11x11, 30px for 15x15
-    local off = math.floor((BTN - art) / 2)
+    local off = math.floor((GRIDL.BTN - art) / 2)
     if p.back then placePart(p.back, p.btn, off - 3, off - 3, art + 6, art + 6) end
     paintRects(p, p.btn, def, off, off, 2, "overlay")
     p.btn:Show(true)
@@ -1855,7 +1854,7 @@ local function buildPanel()
   makeLabel("lm_title", panel, 10, 8, 120, 14, "Local Marks")
   makeTextButton("lm_close", panel, W - 36, 5, 24, 20, "x", function() ui.setOpen(false) end)
   ui.hover = makeLabel("lm_hover", panel, 10, 0, W - 20, 12, "")
-  ui.scroll = scroller.make("lm_sc", panel, ui, COLS, ui.VIS, function() layoutPanel() end)
+  ui.scroll = scroller.make("lm_sc", panel, ui, GRIDL.COLS, ui.VIS, function() layoutPanel() end)
 
   ui.rows = {
     clearTarget = makeTextButton("lm_clear_target", panel, 8, 0, half, 24, "Clear target", clearTarget),
@@ -1863,10 +1862,10 @@ local function buildPanel()
       clearAll()
       info("Cleared all marks.")
     end),
-    higher = makeTextButton("lm_higher", panel, 8, 0, half, 24, "Higher", function() changeRise(RISE_STEP) end),
-    lower = makeTextButton("lm_lower", panel, 16 + half, 0, half, 24, "Lower", function() changeRise(-RISE_STEP) end),
-    bigger = makeTextButton("lm_bigger", panel, 8, 0, half, 24, "Bigger", function() changeScale(SCALE_STEP) end),
-    smaller = makeTextButton("lm_smaller", panel, 16 + half, 0, half, 24, "Smaller", function() changeScale(-SCALE_STEP) end),
+    higher = makeTextButton("lm_higher", panel, 8, 0, half, 24, "Higher", function() changeRise(RISE.STEP) end),
+    lower = makeTextButton("lm_lower", panel, 16 + half, 0, half, 24, "Lower", function() changeRise(-RISE.STEP) end),
+    bigger = makeTextButton("lm_bigger", panel, 8, 0, half, 24, "Bigger", function() changeScale(SCALE.STEP) end),
+    smaller = makeTextButton("lm_smaller", panel, 16 + half, 0, half, 24, "Smaller", function() changeScale(-SCALE.STEP) end),
     share = makeTextButton("lm_share_btn", panel, 8, 0, half, 24, "Share...", function()
       ui.setShareOpen(not ui.shareOpen)
     end),
@@ -1912,7 +1911,7 @@ function ui.setShareOpen(open)
   ui.shareOpen = open
   if sh.window then
     if open then
-      positionSide(sh.window, SH_W)
+      positionSide(sh.window, sh.SH_W)
       refreshSelection()
     end
     sh.window:Show(open)
@@ -1981,7 +1980,7 @@ local function buildButton()
       saveSettings()
     end
     if ui.editorOpen then positionEditor() end
-    if ui.shareOpen then positionSide(sh.window, SH_W) end
+    if ui.shareOpen then positionSide(sh.window, sh.SH_W) end
   end)
   btn:SetHandler("OnClick", function()
     local t = nowMs()
@@ -1993,22 +1992,22 @@ local function buildButton()
 end
 
 -- ---------- test: marks native ----------
--- Puts the game's own overhead sign NATIVE_INDEX on your target with
+-- Puts the game's own overhead sign native.NATIVE_INDEX on your target with
 -- SetOverHeadMarker("teamN", sign), the way Pickle Police Raid / TnT RaidTools do it.
 -- The function is looked up on api.Unit, then the client global X2Unit. The target must be
 -- in your raid and you must be raid leader. The server applies signs a moment later, so the
 -- result is read back with GetOverHeadMarkerUnitId after a short wait. Setting a sign the unit
 -- already carries removes it, so running it twice toggles the sign off.
-local NATIVE_INDEX = 4
-local NATIVE_CHECK_MS = { 500, 1500 }     -- read the sign back at these times after the call
-local native = { clock = 0 }
+local native = { clock = 0,
+                 NATIVE_INDEX = 4,
+                 NATIVE_CHECK_MS = { 500, 1500 } }   -- read the sign back at these times after the call
 
 local function nativeId(v)                -- unit ids come back as numbers or strings; 0 / "" = nobody
   if type(v) == "number" and v > 0 then return tostring(v) end
   if type(v) == "string" and v ~= "" and v ~= "0" then return v end
 end
 local function nativeHolder()
-  local ok, v = call(api.Unit, "GetOverHeadMarkerUnitId", NATIVE_INDEX)
+  local ok, v = call(api.Unit, "GetOverHeadMarkerUnitId", native.NATIVE_INDEX)
   if not ok then return false end
   return true, nativeId(v)
 end
@@ -2025,21 +2024,21 @@ local function nativeDriver()
     local c = native.pending
     if not c then return end
     local t = nativeNow() - c.start
-    local due = NATIVE_CHECK_MS[c.step]
+    local due = native.NATIVE_CHECK_MS[c.step]
     if not due or t < due then return end
     c.step = c.step + 1
     local ok, holder = nativeHolder()
     local hit = ok and holder == c.id
-    local last = c.step > #NATIVE_CHECK_MS
+    local last = c.step > #native.NATIVE_CHECK_MS
     if hit or last then
       native.pending = nil
       if not ok then
-        info(string.format("native: +%dms couldn't read sign %d back.", math.floor(t), NATIVE_INDEX))
+        info(string.format("native: +%dms couldn't read sign %d back.", math.floor(t), native.NATIVE_INDEX))
       elseif hit then
-        info(string.format("native: +%dms it worked, sign %d is on %s.", math.floor(t), NATIVE_INDEX, c.name))
+        info(string.format("native: +%dms it worked, sign %d is on %s.", math.floor(t), native.NATIVE_INDEX, c.name))
       else
         info(string.format("native: +%dms sign %d is on %s, not %s (was %s before the call).",
-          math.floor(t), NATIVE_INDEX, tostring(holder or "nobody"), c.name, tostring(c.before or "nobody")))
+          math.floor(t), native.NATIVE_INDEX, tostring(holder or "nobody"), c.name, tostring(c.before or "nobody")))
       end
     end
   end)
@@ -2081,9 +2080,9 @@ local function nativeMarkerTest()
 
   local _, before = nativeHolder()
   local unit = "team" .. slot
-  local ok, res = pcall(setter.SetOverHeadMarker, setter, unit, NATIVE_INDEX)
+  local ok, res = pcall(setter.SetOverHeadMarker, setter, unit, native.NATIVE_INDEX)
   info(string.format("native: %s:SetOverHeadMarker(\"%s\", %d) for %s -> %s",
-    where, unit, NATIVE_INDEX, name, ok and ("ok, returned " .. tostring(res)) or ("error: " .. tostring(res))))
+    where, unit, native.NATIVE_INDEX, name, ok and ("ok, returned " .. tostring(res)) or ("error: " .. tostring(res))))
   if not ok then return end
   native.pending = { id = id, name = name, before = before, start = nativeNow(), step = 1 }
 end
@@ -2134,7 +2133,7 @@ function addon.OnLoad()
   api.On("CHAT_MESSAGE", onChat)
   api.On("TEAM_MEMBERS_CHANGED", function()
     rosterVersion = rosterVersion + 1
-    rosterTimer = ROSTER_MS
+    rosterTimer = TUNE.ROSTER_MS
   end)
   info("loaded. Click the Marks button or type 'marks' in chat.")
 end
