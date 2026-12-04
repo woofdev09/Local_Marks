@@ -14,6 +14,8 @@ Derived from the local-marker feature of Mazrim Raid Frames (MIT licence, see [L
 2. Add the line `Local_Marks` to `Addon/addons.txt`
 3. Restart the game. The folder name must stay exactly `Local_Marks`.
 
+Your settings and drawn marks are saved in `Local_Marks/.data/settings.txt` (not the shared `addon_settings` file). Keep the `.data` folder when you update. If you replace the whole folder, copy `settings.txt` across first. When `settings.txt` is blank, settings from older versions are copied over from `addon_settings` automatically.
+
 ## Use
 
 - Click the small **Marks** button (drag it anywhere), or type `marks` in chat.
@@ -21,7 +23,7 @@ Derived from the local-marker feature of Mazrim Raid Frames (MIT licence, see [L
 - **Clear target** / **Clear all** remove marks. **Higher** / **Lower** move all marks up or down.
 - Marks work on raid/party members, and on anyone while you have them targeted.
 - Marks last until you reload the UI or leave; they are not saved between sessions.
-- The panel shows 25 marks per page; use `<` `>` next to the mark name line to change page (only shown once you have more than 25). The Draw and Share windows page the same way.
+- The panel shows 5 rows of marks; scroll the mouse wheel over the grid to move one row at a time (a thin bar on the right appears once you have more than fits). The Draw and Share windows scroll the same way.
 - Marks on raid/party members follow them by name. If you mark someone in your group who is out of render range, it waits and appears once they come into view.
 - To mark a group member who is out of view, type a raid marks message in raid or party chat, e.g. `LM1;1/1;Bob=sk;Sue=he` (codes are listed under *Share* below). It replaces the marks of everyone with Local Marks who sees it, yours included, so list every mark you want to keep.
 
@@ -56,7 +58,7 @@ Click the text box, press Ctrl+A then Ctrl+C, and paste it into chat.
 ## Troubleshooting
 
 - Type `marks debug` in chat: every chat line the add-on sees is echoed, so you can check a shared message arrives whole. Type it again to turn it off.
-- `marks roletest` (or `marks roletest 0` for all in one frame, or a gap in ms) swaps your raid role 10 times, reports how many role-change events and role changes came back, then puts your original role back. Must be in a party/raid.
+- Type `marks native` with a raid member targeted to test the game's own overhead sign 4 through `SetOverHeadMarker("teamN", 4)` (on `api.Unit` or `X2Unit`). You must be raid leader. It reads the sign back about a second later and reports in chat. Running it again on the same person removes the sign.
 - Native game raid marks are not included (add-ons can't set them, and the game already shows them to your raid).
 
 ## Add a built-in mark by hand

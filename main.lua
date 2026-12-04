@@ -262,7 +262,28 @@ local lastErrorLog = -100000
 local targetFrame, targetCached
 local customRev = 0
 
-local function saveSettings() pcall(api.SaveSettings) end
+-- Settings live in this addon's own file, Local_Marks/.data/settings.txt, not in the
+-- client's shared addon_settings file. File paths are relative to the Addon folder.
+-- File:Write does not create folders, so the .data folder ships with the addon
+-- (with a blank settings.txt, which triggers a one-time copy from addon_settings).
+local DATA_PATH = ADDON_ID .. "/.data/settings.txt"
+local SAVED_KEYS = { "rise", "accept", "btnPos", "custom", "customSeq" }
+local saveWarned = false
+
+-- Only our own keys, copied, so nothing else ends up in (or aliases) the file.
+local function settingsPayload()
+  local out = {}
+  for _, k in ipairs(SAVED_KEYS) do out[k] = settings[k] end
+  return out
+end
+
+local function saveSettings()
+  local ok = pcall(function() api.File:Write(DATA_PATH, settingsPayload()) end)
+  if not ok and not saveWarned then
+    saveWarned = true
+    info("could not save to " .. DATA_PATH .. " - is the Local_Marks/.data folder missing?")
+  end
+end
 
 -- A saved drawing from the settings file -> clean {id, label, shape, palette}, or nil.
 local function sanitizeCustom(c)
@@ -320,8 +341,19 @@ local function msgName(def)
 end
 
 local function loadSettings()
-  local ok, s = pcall(api.GetSettings, ADDON_ID)
-  settings = (ok and type(s) == "table") and s or {}
+  local ok, s = pcall(function() return api.File:Read(DATA_PATH) end)
+  -- A blank (or unreadable) settings.txt means we haven't saved here yet.
+  local migrate = not (ok and type(s) == "table" and next(s) ~= nil)
+  if migrate then
+    -- One-time copy of what older versions saved in addon_settings. After this,
+    -- addon_settings is never read or written again (its old entry is left alone).
+    local okE, e = pcall(api.GetSettings, ADDON_ID)
+    s = {}
+    if okE and type(e) == "table" then
+      for _, k in ipairs(SAVED_KEYS) do s[k] = e[k] end
+    end
+  end
+  settings = s
   local rise = tonumber(settings.rise)
   if not rise or rise < RISE_MIN or rise > RISE_MAX then rise = RISE_DEFAULT end
   settings.rise = rise
@@ -355,6 +387,7 @@ local function loadSettings()
   end
   settings.customSeq = seq
   rebuildDefs()
+  if migrate then saveSettings() end
 end
 
 -- ---------- mark windows ----------
@@ -713,46 +746,58 @@ local function addBackground(win)
   end
 end
 
--- ---------- paged mark grids ----------
--- state.page is the page shown; marks on it are ALL[first + 1 .. first + per].
-local pager = { W = 88 }
-function pager.count(per) return math.max(1, math.ceil(#ALL / per)) end
-function pager.clamp(state, per)
-  local pages = pager.count(per)
-  local p = tonumber(state.page) or 1
-  if p > pages then p = pages elseif p < 1 then p = 1 end
-  state.page = p
-  return p, pages, (p - 1) * per
+-- ---------- scrolling mark grids ----------
+-- A grid shows `vis` rows of `cols` marks; state.row is the first row shown, so the marks
+-- on screen are ALL[first + 1 .. first + vis * cols]. The mouse wheel moves one row at a time.
+-- A thin bar on the right shows where you are (only when there is more than fits).
+local scroller = { W = 6, SPACE = 8 }      -- bar width / room reserved for it beside the grid
+function scroller.clamp(state, cols, vis)
+  local total = math.max(1, math.ceil(#ALL / cols))
+  local maxRow = math.max(0, total - vis)
+  local r = math.floor(tonumber(state.row) or 0)
+  if r > maxRow then r = maxRow elseif r < 0 then r = 0 end
+  state.row = r
+  return r, maxRow, r * cols, total
 end
--- "<  2/5  >" buttons; they wrap around and call relayout().
-function pager.make(prefix, parent, state, per, relayout)
-  local function turn(d)
-    state.page = ((tonumber(state.page) or 1) - 1 + d) % pager.count(per) + 1
-    relayout()
+-- Lets the mouse wheel over `widget` scroll the grid.
+function scroller.wheel(widget, sc)
+  pcall(function() widget:SetHandler("OnWheelUp", function() sc.scroll(-1) end) end)
+  pcall(function() widget:SetHandler("OnWheelDown", function() sc.scroll(1) end) end)
+end
+function scroller.make(prefix, parent, state, cols, vis, relayout)
+  local sc = { cols = cols, vis = vis }
+  function sc.scroll(d)
+    local before = tonumber(state.row) or 0
+    state.row = before + d
+    scroller.clamp(state, sc.cols, sc.vis)
+    if state.row ~= before then relayout() end
   end
-  local pg = {}
-  pg.prev = makeTextButton(prefix .. "_prev", parent, 0, 0, 22, 20, "<", function() turn(-1) end)
-  pg.next = makeTextButton(prefix .. "_next", parent, 0, 0, 22, 20, ">", function() turn(1) end)
-  pg.label = makeLabel(prefix .. "_page", parent, 0, 0, 44, 11, "")
-  pcall(function() pg.label.style:SetAlign(ALIGN.CENTER) end)
-  return pg
+  local track = makeFlatButton(prefix .. "_track", parent, 0, 0, scroller.W, 10)
+  local okb, bg = call(track, "CreateColorDrawable", 0.16, 0.18, 0.22, 1, "background")
+  local okt, thumb = call(track, "CreateColorDrawable", 0.78, 0.66, 0.42, 1, "overlay")
+  sc.track, sc.bg, sc.thumb = track, okb and bg or nil, okt and thumb or nil
+  scroller.wheel(track, sc)
+  scroller.wheel(parent, sc)
+  return sc
 end
--- right = x of the pager's right edge
-function pager.place(pg, parent, right, y, page, pages)
-  if not pg then return end
-  local show = pages > 1
-  call(pg.prev, "Show", show)
-  call(pg.next, "Show", show)
-  call(pg.label, "Show", show)
+-- x, y, h = where the bar goes beside the grid
+function scroller.place(sc, parent, x, y, h, row, maxRow, vis, total)
+  if not sc then return end
+  local show = maxRow > 0
+  call(sc.track, "Show", show)
   if not show then return end
-  place(pg.prev, parent, right - pager.W, y)
-  place(pg.label, parent, right - pager.W + 22, y + 4)
-  place(pg.next, parent, right - 22, y)
-  pg.label:SetText(page .. "/" .. pages)
+  call(sc.track, "SetExtent", scroller.W, h)
+  place(sc.track, parent, x, y)
+  if sc.bg then placePart(sc.bg, sc.track, 0, 0, scroller.W, h) end
+  if sc.thumb then
+    local th = math.max(12, math.floor(h * vis / total))
+    local ty = math.floor((h - th) * row / maxRow + 0.5)
+    placePart(sc.thumb, sc.track, 0, ty, scroller.W, th)
+  end
 end
 
 -- ===================== DRAW WINDOW =====================
-local ed = { grid = {}, brush = 1, editingId = nil, cells = {}, swatches = {}, loaders = {}, page = 1, first = 0 }
+local ed = { grid = {}, brush = 1, editingId = nil, cells = {}, swatches = {}, loaders = {}, row = 0, first = 0 }
 for y = 1, DRAW_GRID do
   ed.grid[y] = {}
   for x = 1, DRAW_GRID do ed.grid[y][x] = 0 end
@@ -766,8 +811,9 @@ local ED_X, ED_Y = 10, 32                 -- canvas top-left
 local PAL_X = ED_X + CANVAS + 10
 local ED_W = PAL_X + 2 * SP - 2 + 10
 local ED_HINT = "Click or Shift + sweep to paint."
-ed.cols = math.floor((ED_W - 20 + (LP - LB)) / LP)
-ed.per = ed.cols * 3                      -- marks per page in the load grid
+ed.cols = math.floor((ED_W - 20 - scroller.SPACE + (LP - LB)) / LP)
+ed.vis = 3                                -- rows shown in the load grid
+ed.per = ed.cols * ed.vis
 local EMPTY_A, EMPTY_B = {0.17, 0.18, 0.20}, {0.23, 0.24, 0.26}
 
 local function edMsg(text) if ed.msg then ed.msg:SetText(text or ED_HINT) end end
@@ -1024,6 +1070,7 @@ local function newLoader(i)
   local okb, back = call(b, "CreateColorDrawable", 0.5, 0.52, 0.55, 1, "background")
   if okb and back then placePart(back, b, 0, 0, LB, LB) end
   local l = { btn = b, parts = {}, inks = {}, nparts = 0 }
+  scroller.wheel(b, ed.scroll)
   b:SetHandler("OnClick", function() stopDrag() local d = ALL[ed.first + i] if d then loadForEditing(d) end end)
   b:SetHandler("OnEnter", function() local d = ALL[ed.first + i] if d then edMsg("Load: " .. d.label) end end)
   b:SetHandler("OnLeave", function() edMsg() end)
@@ -1031,18 +1078,18 @@ local function newLoader(i)
   return l
 end
 
--- Places everything below the canvas; the load grid shows one page of marks.
+-- Places everything below the canvas; the load grid shows ed.vis rows and scrolls.
 function layoutEditor()
   local win = ed.window
   if not win then return end
   local r = edRows()
   local loadY = r.load
   local cols = ed.cols
-  local page, pages, first = pager.clamp(ed, ed.per)
+  local row, maxRow, first, total = scroller.clamp(ed, cols, ed.vis)
   ed.first = first
   local count = math.min(ed.per, #ALL - first)
-  local rows = math.max(1, math.ceil(math.min(#ALL, ed.per) / cols))
-  pager.place(ed.pager, win, ED_W - 10, r.loadLbl - 4, page, pages)
+  local rows = math.min(total, ed.vis)
+  scroller.place(ed.scroll, win, ED_W - 10 - scroller.W, loadY, rows * LP - (LP - LB), row, maxRow, ed.vis, total)
   for i = 1, count do
     local def = ALL[first + i]
     local l = ed.loaders[i] or newLoader(i)
@@ -1069,7 +1116,7 @@ local function buildEditor()
   pcall(function() win:SetHandler("OnMouseUp", stopDrag) end)
 
   makeLabel("lm_ed_title", win, 10, 8, 150, 14, "Draw a Mark")
-  makeTextButton("lm_ed_close", win, ED_W - 30, 5, 24, 20, "x", function() ui.setEditorOpen(false) end)
+  makeTextButton("lm_ed_close", win, ED_W - 36, 5, 24, 20, "x", function() ui.setEditorOpen(false) end)
 
   -- canvas: dark backing shows through the 1px gaps as grid lines
   local okc, back = call(win, "CreateColorDrawable", 0.02, 0.02, 0.03, 1, "background")
@@ -1126,8 +1173,8 @@ local function buildEditor()
   makeTextButton("lm_ed_save", win, 14 + bw, btnY, bw, 24, "Save", function() stopDrag() saveDrawing() end)
   makeTextButton("lm_ed_delete", win, 18 + 2 * bw, btnY, bw, 24, "Delete", function() stopDrag() deleteDrawing() end)
 
-  makeLabel("lm_ed_load_lbl", win, 10, rows.loadLbl, ED_W - 20 - pager.W, 12, "Load a mark to edit or copy:")
-  ed.pager = pager.make("lm_ed_pg", win, ed, ed.per, layoutEditor)
+  makeLabel("lm_ed_load_lbl", win, 10, rows.loadLbl, ED_W - 20, 12, "Load a mark to edit or copy (scroll for more):")
+  ed.scroll = scroller.make("lm_ed_sc", win, ed, ed.cols, ed.vis, layoutEditor)
   ed.msg = makeLabel("lm_ed_msg", win, 10, 0, ED_W - 20, 11, ED_HINT)
 
   selectBrush(ed.brush)
@@ -1349,9 +1396,10 @@ end
 -- ---------- Share window ----------
 local sh = { loaders = {}, lines = {}, page = 1, first = 0 }
 local SH_W = 300
-sh.cols = math.floor((SH_W - 20 + (LP - LB)) / LP)
-sh.per = sh.cols * 3                      -- marks per page in the pick grid
-sh.grid = { page = 1 }                    -- page state for the pick grid
+sh.cols = math.floor((SH_W - 20 - scroller.SPACE + (LP - LB)) / LP)
+sh.vis = 3                                -- rows shown in the pick grid
+sh.per = sh.cols * sh.vis
+sh.grid = { row = 0 }                     -- scroll state for the pick grid
 
 local function shMsg(text) if sh.msg then sh.msg:SetText(text or "") end end
 
@@ -1420,6 +1468,7 @@ local function newShareLoader(i)
   local okb, back = call(b, "CreateColorDrawable", 0.5, 0.52, 0.55, 1, "background")
   if okb and back then placePart(back, b, 0, 0, LB, LB) end
   local l = { btn = b, back = okb and back or nil, parts = {}, inks = {}, nparts = 0 }
+  scroller.wheel(b, sh.scroll)
   b:SetHandler("OnClick", function()
     local d = ALL[sh.first + i]
     if d then sh.selected = d.id refreshSelection() end
@@ -1433,11 +1482,11 @@ local function layoutShare()
   if not win then return end
   local gridY = 50
   local cols = sh.cols
-  local page, pages, first = pager.clamp(sh.grid, sh.per)
+  local row, maxRow, first, total = scroller.clamp(sh.grid, cols, sh.vis)
   sh.first = first
   local count = math.min(sh.per, #ALL - first)
-  local rows = math.max(1, math.ceil(math.min(#ALL, sh.per) / cols))
-  pager.place(sh.pager, win, SH_W - 10, 28, page, pages)
+  local rows = math.min(total, sh.vis)
+  scroller.place(sh.scroll, win, SH_W - 10 - scroller.W, gridY, rows * LP - (LP - LB), row, maxRow, sh.vis, total)
   for i = 1, count do
     local def = ALL[first + i]
     local l = sh.loaders[i] or newShareLoader(i)
@@ -1480,9 +1529,9 @@ local function buildShare()
   sh.window = win
 
   makeLabel("lm_sh_title", win, 10, 8, 150, 14, "Share")
-  makeTextButton("lm_sh_close", win, SH_W - 30, 5, 24, 20, "x", function() ui.setShareOpen(false) end)
-  makeLabel("lm_sh_pick", win, 10, 32, SH_W - 20 - pager.W, 12, "Pick a mark:")
-  sh.pager = pager.make("lm_sh_pg", win, sh.grid, sh.per, function() layoutShare() end)
+  makeTextButton("lm_sh_close", win, SH_W - 36, 5, 24, 20, "x", function() ui.setShareOpen(false) end)
+  makeLabel("lm_sh_pick", win, 10, 32, SH_W - 20, 12, "Pick a mark (scroll for more):")
+  sh.scroll = scroller.make("lm_sh_sc", win, sh.grid, sh.cols, sh.vis, function() layoutShare() end)
   sh.sel = makeLabel("lm_sh_sel", win, 10, 0, SH_W - 20, 12, "")
 
   local bw = math.floor((SH_W - 20 - 8) / 2)
@@ -1689,6 +1738,7 @@ local function newPicker(i)
   -- pixel preview inside the button (2px per shape pixel on a grey backing, sized in layoutPanel)
   local ok, back = call(b, "CreateColorDrawable", 0.5, 0.52, 0.55, 1, "overlay")
   local p = { btn = b, back = ok and back or nil, parts = {}, inks = {}, nparts = 0 }
+  scroller.wheel(b, ui.scroll)
   b:SetHandler("OnClick", function() local d = ALL[(ui.first or 0) + i] if d then setMark(d.id) end end)
   b:SetHandler("OnEnter", function() local d = ALL[(ui.first or 0) + i] ui.hover:SetText(d and d.label or "") end)
   b:SetHandler("OnLeave", function() ui.hover:SetText("") end)
@@ -1696,18 +1746,21 @@ local function newPicker(i)
   return p
 end
 
--- Lays out one page of the mark grid (ui.PER marks) and the rows below it.
-ui.PER = 25                               -- marks per page in the panel
+-- Lays out the visible rows of the mark grid (ui.VIS rows, scrolls) and the rows below it.
+ui.VIS = 5                                -- rows of marks shown in the panel
+ui.PER = COLS * ui.VIS
+ui.row = 0
+ui.W = COLS * BTN + (COLS - 1) * GAP + 16 + scroller.SPACE
 local function layoutPanel()
   local panel = ui.panel
   if not panel then return end
-  local page, pages, first = pager.clamp(ui, ui.PER)
+  local row, maxRow, first, total = scroller.clamp(ui, COLS, ui.VIS)
   ui.first = first
   local count = math.min(ui.PER, #ALL - first)
-  local rows = math.max(1, math.ceil(math.min(#ALL, ui.PER) / COLS))
+  local rows = math.min(total, ui.VIS)
   local gridW = COLS * BTN + (COLS - 1) * GAP
   local gridH = rows * BTN + (rows - 1) * GAP
-  local W = gridW + 16
+  local W = ui.W
   local gridY = 30
   local hoverY = gridY + gridH + 4
   local row1Y = hoverY + 22
@@ -1733,8 +1786,7 @@ local function layoutPanel()
 
   local r = ui.rows
   place(ui.hover, panel, 10, hoverY)
-  call(ui.hover, "SetExtent", (pages > 1) and (W - 20 - pager.W) or (W - 20), 16)
-  pager.place(ui.pager, panel, W - 8, hoverY - 3, page, pages)
+  scroller.place(ui.scroll, panel, W - 8 - scroller.W, gridY, gridH, row, maxRow, ui.VIS, total)
   place(r.clearTarget, panel, 8, row1Y)
   place(r.clearAll, panel, 16 + half, row1Y)
   place(r.higher, panel, 8, row2Y)
@@ -1749,7 +1801,7 @@ end
 
 local function buildPanel()
   local btn = ui.button
-  local W = COLS * BTN + (COLS - 1) * GAP + 16
+  local W = ui.W
   local half = math.floor((W - 24) / 2)
 
   local panel = api.Interface:CreateEmptyWindow("lm_panel")
@@ -1762,9 +1814,9 @@ local function buildPanel()
   ui.pickers = {}
 
   makeLabel("lm_title", panel, 10, 8, 120, 14, "Local Marks")
-  makeTextButton("lm_close", panel, W - 30, 5, 24, 20, "x", function() ui.setOpen(false) end)
+  makeTextButton("lm_close", panel, W - 36, 5, 24, 20, "x", function() ui.setOpen(false) end)
   ui.hover = makeLabel("lm_hover", panel, 10, 0, W - 20, 12, "")
-  ui.pager = pager.make("lm_pg", panel, ui, ui.PER, function() layoutPanel() end)
+  ui.scroll = scroller.make("lm_sc", panel, ui, COLS, ui.VIS, function() layoutPanel() end)
 
   ui.rows = {
     clearTarget = makeTextButton("lm_clear_target", panel, 8, 0, half, 24, "Clear target", clearTarget),
@@ -1899,147 +1951,105 @@ local function buildButton()
   btn:Show(true)
 end
 
--- ---------- test: marks roletest [gap ms] ----------
--- Swaps your raid role RT_SWAPS times (gap ms apart, 0 = all in one frame), then reports how many
--- TEAM_ROLE_CHANGED events came back and how many role changes GetRole showed, and restores your
--- original role. Used to see whether role changes could carry addon-to-addon signals.
-local startRoleTest
-do
-local RT_SWAPS = 10
-local RT_DEFAULT_GAP_MS = 50
-local RT_MAX_GAP_MS = 5000
-local RT_LISTEN_MS = 3000         -- keep listening this long after the last swap
-local RT_RESTORE_WAIT_MS = 1500   -- and this long after restoring, before reporting
-local RT_ROLES = { 0, 1, 2, 3 }
-local rt = { running = false, clock = 0 }
+-- ---------- test: marks native ----------
+-- Puts the game's own overhead sign NATIVE_INDEX on your target with
+-- SetOverHeadMarker("teamN", sign), the way Pickle Police Raid / TnT RaidTools do it.
+-- The function is looked up on api.Unit, then the client global X2Unit. The target must be
+-- in your raid and you must be raid leader. The server applies signs a moment later, so the
+-- result is read back with GetOverHeadMarkerUnitId after a short wait. Setting a sign the unit
+-- already carries removes it, so running it twice toggles the sign off.
+local NATIVE_INDEX = 4
+local NATIVE_CHECK_MS = { 500, 1500 }     -- read the sign back at these times after the call
+local native = { clock = 0 }
 
-local function rtNow() return nowMs() or rt.clock end
-local function rtMyRole()
-  local ok, idx = call(api.Team, "GetTeamPlayerIndex")
-  if not ok or type(idx) ~= "number" or idx < 1 then return nil, nil end
-  local ok2, role = call(api.Team, "GetRole", idx)
-  return ok2 and role or nil, idx
+local function nativeId(v)                -- unit ids come back as numbers or strings; 0 / "" = nobody
+  if type(v) == "number" and v > 0 then return tostring(v) end
+  if type(v) == "string" and v ~= "" and v ~= "0" then return v end
 end
-local function rtArgs(...)
-  local parts = {}
-  for i = 1, math.min(select("#", ...), 6) do parts[i] = tostring((select(i, ...))) end
-  return table.concat(parts, ", ")
+local function nativeHolder()
+  local ok, v = call(api.Unit, "GetOverHeadMarkerUnitId", NATIVE_INDEX)
+  if not ok then return false end
+  return true, nativeId(v)
 end
+local function nativeNow() return nowMs() or native.clock end
 
-local function rtFinish()
-  local r = rt
-  r.running = false
-  local final = r.roleBeforeRestore
-  info(string.format("roletest done: sent %d swaps (gap %dms, %d failed) over %dms.",
-    r.sent, r.gap, r.failed, math.floor((r.lastSendAt or r.start) - r.start)))
-  if r.events > 0 then
-    info(string.format("TEAM_ROLE_CHANGED: %d events, first +%dms, last +%dms after the first swap.",
-      r.events, math.floor(r.firstEv - r.start), math.floor(r.lastEv - r.start)))
-  else
-    info("TEAM_ROLE_CHANGED: 0 events.")
-  end
-  info(string.format("GetRole showed %d changes: %s", #r.seen, #r.seen > 0 and table.concat(r.seen, ">") or "none"))
-  info(string.format("Role before restore: %s (last sent %s).", tostring(final), tostring(r.seq[RT_SWAPS])))
-  local now = rtMyRole()
-  info(string.format("Restored to %s: %s (now %s, %d restore events).",
-    tostring(r.orig), now == r.orig and "yes" or "NO", tostring(now), r.restoreEvents))
-end
-
-local function rtStep()
-  local r = rt
-  local t = rtNow() - r.start
-
-  -- poll our own role every frame
-  local role = rtMyRole()
-  if role ~= nil and role ~= r.lastPolled then
-    r.lastPolled = role
-    if r.phase ~= "restore" then r.seen[#r.seen + 1] = tostring(role) end
-  end
-
-  if r.phase == "send" then
-    while r.sent < RT_SWAPS and t >= r.sent * r.gap do
-      r.sent = r.sent + 1
-      local ok = call(api.Team, "SetRole", r.seq[r.sent])
-      if not ok then r.failed = r.failed + 1 end
-      r.lastSendAt = rtNow()
-    end
-    if r.sent >= RT_SWAPS then r.phase = "listen" end
-  elseif r.phase == "listen" then
-    if rtNow() - r.lastSendAt >= RT_LISTEN_MS then
-      r.roleBeforeRestore = role
-      call(api.Team, "SetRole", r.orig)
-      r.phase, r.restoreAt = "restore", rtNow()
-    end
-  elseif r.phase == "restore" then
-    if rtNow() - r.restoreAt >= RT_RESTORE_WAIT_MS then rtFinish() end
-  end
-end
-
-local function rtDriver()
-  if rt.driver then return rt.driver end
-  local d = api.Interface:CreateEmptyWindow("lm_roletest_driver")
+local function nativeDriver()
+  if native.driver then return end
+  local d = api.Interface:CreateEmptyWindow("lm_native_driver")
   d:SetExtent(1, 1)
   d:AddAnchor("TOPLEFT", "UIParent", 0, 0)
   pcall(function() d:Clickable(false) end)
-  -- There is no UnregisterEvent, so the driver stays registered and is gated by rt.running.
-  d:SetHandler("OnEvent", function(_, event, ...)
-    if not rt.running or event ~= "TEAM_ROLE_CHANGED" then return end
-    local t = rtNow()
-    if rt.phase == "restore" then
-      rt.restoreEvents = rt.restoreEvents + 1
-      return
-    end
-    rt.events = rt.events + 1
-    rt.firstEv = rt.firstEv or t
-    rt.lastEv = t
-    info(string.format("  +%dms event #%d (%s)", math.floor(t - rt.start), rt.events, rtArgs(...)))
-  end)
   d:SetHandler("OnUpdate", function(_, dt)
-    rt.clock = rt.clock + (finite(dt) and dt or 0)
-    if not rt.running then return end
-    local ok, err = pcall(rtStep)
-    if not ok then
-      rt.running = false
-      call(api.Team, "SetRole", rt.orig)
-      info("roletest error, role restore attempted: " .. tostring(err))
+    native.clock = native.clock + (finite(dt) and dt or 0)
+    local c = native.pending
+    if not c then return end
+    local t = nativeNow() - c.start
+    local due = NATIVE_CHECK_MS[c.step]
+    if not due or t < due then return end
+    c.step = c.step + 1
+    local ok, holder = nativeHolder()
+    local hit = ok and holder == c.id
+    local last = c.step > #NATIVE_CHECK_MS
+    if hit or last then
+      native.pending = nil
+      if not ok then
+        info(string.format("native: +%dms couldn't read sign %d back.", math.floor(t), NATIVE_INDEX))
+      elseif hit then
+        info(string.format("native: +%dms it worked, sign %d is on %s.", math.floor(t), NATIVE_INDEX, c.name))
+      else
+        info(string.format("native: +%dms sign %d is on %s, not %s (was %s before the call).",
+          math.floor(t), NATIVE_INDEX, tostring(holder or "nobody"), c.name, tostring(c.before or "nobody")))
+      end
     end
   end)
-  pcall(function() d:RegisterEvent("TEAM_ROLE_CHANGED") end)
   d:Show(true)
-  rt.driver = d
-  return d
+  native.driver = d
 end
 
-function startRoleTest(gapArg)
-  if rt.running then info("roletest is already running.") return end
-  local gap = tonumber(gapArg) or RT_DEFAULT_GAP_MS
-  if gap < 0 then gap = 0 elseif gap > RT_MAX_GAP_MS then gap = RT_MAX_GAP_MS end
-  local orig, idx = rtMyRole()
-  if not idx then info("roletest: join a party or raid first.") return end
-  if orig == nil then info("roletest: couldn't read your current role.") return end
-  local ok, err = pcall(rtDriver)
-  if not ok then info("roletest: couldn't create the event window: " .. tostring(err)) return end
-
-  -- each swap is a different role from the one before it
-  local seq, prev, k = {}, orig, 1
-  for i = 1, RT_SWAPS do
-    local r
-    repeat r = RT_ROLES[k]; k = k % #RT_ROLES + 1 until r ~= prev
-    seq[i], prev = r, r
+-- Raid slot (1..50) of the unit with this id, or nil.
+local function nativeSlot(id, name)
+  local ok, idx = call(api.Team, "GetMemberIndexByName", name)
+  idx = ok and tonumber(idx)
+  if idx and idx >= 1 and idx <= 50 and nativeId(unitId("team" .. idx)) == id then return idx end
+  for i = 1, 50 do
+    if nativeId(unitId("team" .. i)) == id then return i end
   end
-
-  rt.orig, rt.seq, rt.gap = orig, seq, gap
-  rt.sent, rt.failed, rt.events, rt.restoreEvents = 0, 0, 0, 0
-  rt.firstEv, rt.lastEv, rt.lastSendAt, rt.roleBeforeRestore = nil, nil, nil, nil
-  rt.seen, rt.lastPolled = {}, orig
-  rt.phase, rt.start = "send", rtNow()
-  rt.running = true
-  info(string.format("roletest: role %s, slot %d. Sending %d swaps %dms apart: %s",
-    tostring(orig), idx, RT_SWAPS, gap, table.concat(seq, ">")))
 end
-end -- roletest
 
--- ---------- chat: LM1; messages from anyone; commands  marks / marks draw / marks share / marks debug / marks roletest ----------
+local function nativeMarkerTest()
+  if native.pending then info("native: still checking the last try, wait a moment.") return end
+  local id = nativeId(unitId("target"))
+  if not id then info("native: select a target first.") return end
+  local name = unitName(unitId("target"))
+
+  local setter, where
+  local okf, fn = pcall(function() return api.Unit and api.Unit.SetOverHeadMarker end)
+  if okf and type(fn) == "function" then
+    setter, where = api.Unit, "api.Unit"
+  else
+    local okx, x2 = pcall(function() return X2Unit end)
+    local okg, fx = pcall(function() return okx and x2 and x2.SetOverHeadMarker end)
+    if okg and type(fx) == "function" then setter, where = x2, "X2Unit" end
+  end
+  if not setter then info("native: SetOverHeadMarker not found on api.Unit or X2Unit.") return end
+
+  local slot = nativeSlot(id, name)
+  if not slot then info("native: " .. name .. " isn't in your raid (needs a team slot).") return end
+  local okd, derr = pcall(nativeDriver)
+  if not okd then info("native: couldn't create the check window: " .. tostring(derr)) return end
+
+  local _, before = nativeHolder()
+  local unit = "team" .. slot
+  local ok, res = pcall(setter.SetOverHeadMarker, setter, unit, NATIVE_INDEX)
+  info(string.format("native: %s:SetOverHeadMarker(\"%s\", %d) for %s -> %s",
+    where, unit, NATIVE_INDEX, name, ok and ("ok, returned " .. tostring(res)) or ("error: " .. tostring(res))))
+  if not ok then return end
+  native.pending = { id = id, name = name, before = before, start = nativeNow(), step = 1 }
+end
+
+
+
+-- ---------- chat: LM1; messages from anyone; commands  marks / marks draw / marks share / marks debug / marks native ----------
 local debugChat = false
 local function onChat(channel, unit, isHostile, name, message)
   if type(message) ~= "string" then return end
@@ -2054,12 +2064,12 @@ local function onChat(channel, unit, isHostile, name, message)
   end
   if #message > 20 then return end
   local msg = trim(message:lower())
-  local rtGap = msg:match("^marks roletest%s*(%d*)$")
-  if not rtGap and msg ~= "marks" and msg ~= "marks draw" and msg ~= "marks share" and msg ~= "marks debug" then return end
+  if msg ~= "marks" and msg ~= "marks draw" and msg ~= "marks share" and msg ~= "marks debug"
+    and msg ~= "marks native" then return end
   local pid = unitId("player")
   if pid and name ~= unitName(pid) then return end
-  if rtGap then
-    startRoleTest(rtGap ~= "" and rtGap or nil)
+  if msg == "marks native" then
+    nativeMarkerTest()
   elseif msg == "marks draw" then
     ui.setEditorOpen(not ui.editorOpen)
   elseif msg == "marks share" then
@@ -2094,8 +2104,8 @@ end
 
 function addon.OnUnload()
   loaded = false
-  rt.running = false
-  pcall(function() if rt.driver then rt.driver:Show(false) end end)
+  native.pending = nil
+  pcall(function() if native.driver then native.driver:Show(false) end end)
   api.On("UPDATE", function() end)
   api.On("CHAT_MESSAGE", function() end)
   api.On("TEAM_MEMBERS_CHANGED", function() end)
