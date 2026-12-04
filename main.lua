@@ -1,4 +1,4 @@
--- Local Marks  (v1.7, lightweight)
+-- Local Marks  (v1.8, lightweight)
 -- Put symbols above raid/party members (or your target). Only you can see them.
 -- Derived from the local-marker part of Mazrim Raid Frames (MIT licence, see LICENSE.txt).
 -- Folder name must be exactly: Local_Marks
@@ -8,7 +8,7 @@ local ADDON_ID = "Local_Marks"
 local addon = {
   name = "Local Marks",
   author = "Woof & Mazrim",   -- derived from Mazrim Raid Frames (MIT), see LICENSE.txt
-  version = "1.7",
+  version = "1.8",
   -- keep author and desc short: the Addons list shows each on one line and long text overlaps
   desc = "Private marks above raid members. Type 'marks' in chat."
 }
@@ -344,7 +344,12 @@ end
 local function loadSettings()
   local ok, s = pcall(function() return api.File:Read(DATA_PATH) end)
   -- A blank (or unreadable) settings.txt means we haven't saved here yet.
-  local migrate = not (ok and type(s) == "table" and next(s) ~= nil)
+  -- (The game's Lua has no global `next`, so check for any key with pairs.)
+  local hasData = false
+  if ok and type(s) == "table" then
+    for _ in pairs(s) do hasData = true break end
+  end
+  local migrate = not hasData
   if migrate then
     -- One-time copy of what older versions saved in addon_settings. After this,
     -- addon_settings is never read or written again (its old entry is left alone).
