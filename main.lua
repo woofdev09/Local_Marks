@@ -1,4 +1,4 @@
--- Local Marks  (v1.10, lightweight)
+-- Local Marks  (v1.11, lightweight)
 -- Put symbols above raid/party members (or your target). Only you can see them.
 -- Derived from the local-marker part of Mazrim Raid Frames (MIT licence, see LICENSE.txt).
 -- Folder name must be exactly: Local_Marks
@@ -8,7 +8,7 @@ local ADDON_ID = "Local_Marks"
 local addon = {
   name = "Local Marks",
   author = "Woof & Mazrim",   -- derived from Mazrim Raid Frames (MIT), see LICENSE.txt
-  version = "1.10",
+  version = "1.11",
   -- keep author and desc short: the Addons list shows each on one line and long text overlaps
   desc = "Private marks above raid members. Type 'marks' in chat."
 }
@@ -711,12 +711,23 @@ local function changeRise(delta)
   info("Mark height: " .. settings.rise)
 end
 
-local function changeScale(delta)
-  local scale = math.max(SCALE.MIN, math.min(SCALE.MAX, settings.scale + delta))
-  if scale == settings.scale then
-    info(delta > 0 and "Marks are already at the biggest size." or "Marks are already at the smallest size.")
-    return
+-- Mark size bar in the panel: one segment per step, lit up to the current size.
+function ui.refreshSize()
+  if ui.sizeLbl then ui.sizeLbl:SetText("Mark size: " .. settings.scale .. "%   (click, drag or scroll)") end
+  for _, seg in ipairs(ui.sizeSegs or {}) do
+    if seg.fill then
+      if seg.v == settings.scale then call(seg.fill, "SetColor", 1, 0.86, 0.52, 1)
+      elseif seg.v < settings.scale then call(seg.fill, "SetColor", 0.78, 0.66, 0.42, 1)
+      else call(seg.fill, "SetColor", 0.16, 0.18, 0.22, 1) end
+    end
   end
+end
+
+function SCALE.set(scale)
+  scale = tonumber(scale) or settings.scale
+  scale = SCALE.MIN + math.floor((scale - SCALE.MIN) / SCALE.STEP + 0.5) * SCALE.STEP
+  scale = math.max(SCALE.MIN, math.min(SCALE.MAX, scale))
+  if scale == settings.scale then return end
   settings.scale = scale
   SCALE.px = PX * scale / 100
   for _, d in ipairs(ALL) do setSize(d, d.size) end
@@ -725,7 +736,7 @@ local function changeScale(delta)
     s.x, s.y, s.key = nil, nil, nil          -- repaint and re-place at the new size
   end
   saveSettings()
-  info("Mark size: " .. scale .. "%")
+  ui.refreshSize()
 end
 
 -- ---------- UI ----------
@@ -1800,8 +1811,8 @@ local function layoutPanel()
   local hoverY = gridY + gridH + 4
   local row1Y = hoverY + 22
   local row2Y = row1Y + 28
-  local row3Y = row2Y + 28
-  local row4Y = row3Y + 28
+  local row3Y = row2Y + 28                 -- size label; the size bar sits 18px below it
+  local row4Y = row3Y + 38
   local row5Y = row4Y + 28
   local hintY = row5Y + 30
   local H = hintY + 22
@@ -1827,8 +1838,15 @@ local function layoutPanel()
   place(r.clearAll, panel, 16 + half, row1Y)
   place(r.higher, panel, 8, row2Y)
   place(r.lower, panel, 16 + half, row2Y)
-  place(r.bigger, panel, 8, row3Y)
-  place(r.smaller, panel, 16 + half, row3Y)
+  place(ui.sizeLbl, panel, 10, row3Y)
+  local segs = ui.sizeSegs or {}
+  local pitch = math.floor((W - 16) / math.max(1, #segs))
+  local x0 = 8 + math.floor((W - 16 - (#segs * pitch - 2)) / 2)
+  for i, seg in ipairs(segs) do
+    call(seg.btn, "SetExtent", pitch - 2, 12)
+    place(seg.btn, panel, x0 + (i - 1) * pitch, row3Y + 18)
+    if seg.fill then placePart(seg.fill, seg.btn, 0, 0, pitch - 2, 12) end
+  end
   place(r.share, panel, 8, row4Y)
   place(r.draw, panel, 16 + half, row4Y)
   place(r.receive, panel, 8, row5Y)
@@ -1864,8 +1882,6 @@ local function buildPanel()
     end),
     higher = makeTextButton("lm_higher", panel, 8, 0, half, 24, "Higher", function() changeRise(RISE.STEP) end),
     lower = makeTextButton("lm_lower", panel, 16 + half, 0, half, 24, "Lower", function() changeRise(-RISE.STEP) end),
-    bigger = makeTextButton("lm_bigger", panel, 8, 0, half, 24, "Bigger", function() changeScale(SCALE.STEP) end),
-    smaller = makeTextButton("lm_smaller", panel, 16 + half, 0, half, 24, "Smaller", function() changeScale(-SCALE.STEP) end),
     share = makeTextButton("lm_share_btn", panel, 8, 0, half, 24, "Share...", function()
       ui.setShareOpen(not ui.shareOpen)
     end),
@@ -1883,7 +1899,24 @@ local function buildPanel()
   end)
   ui.rows.receive = rb
   ui.hint = makeLabel("lm_hint", panel, 10, 0, W - 20, 11, "Target someone, click a mark.")
+
+  -- Mark size bar: click a segment, drag across it, or scroll over it.
+  ui.sizeLbl = makeLabel("lm_size_lbl", panel, 10, 0, W - 20, 12, "")
+  ui.sizeSegs = {}
+  for i = 1, (SCALE.MAX - SCALE.MIN) / SCALE.STEP + 1 do
+    local v = SCALE.MIN + (i - 1) * SCALE.STEP
+    local b = makeFlatButton("lm_size_" .. i, panel, 0, 0, 8, 12)
+    local okf, fill = call(b, "CreateColorDrawable", 0.16, 0.18, 0.22, 1, "background")
+    b:SetHandler("OnClick", function() ui.sizeDrag = false SCALE.set(v) end)
+    b:SetHandler("OnEnter", function() if ui.sizeDrag then SCALE.set(v) end end)
+    pcall(function() b:SetHandler("OnMouseDown", function() ui.sizeDrag = true SCALE.set(v) end) end)
+    pcall(function() b:SetHandler("OnMouseUp", function() ui.sizeDrag = false end) end)
+    pcall(function() b:SetHandler("OnWheelUp", function() SCALE.set(settings.scale + SCALE.STEP) end) end)
+    pcall(function() b:SetHandler("OnWheelDown", function() SCALE.set(settings.scale - SCALE.STEP) end) end)
+    ui.sizeSegs[i] = { btn = b, fill = okf and fill or nil, v = v }
+  end
   layoutPanel()
+  ui.refreshSize()
   panel:Show(false)
 end
 
@@ -1948,6 +1981,7 @@ function ui.setOpen(open)
     end
   end
   ui.open = open
+  ui.sizeDrag = false
   if ui.panel then ui.panel:Show(open) end
   if not open and ui.editorOpen then ui.setEditorOpen(false) end
   if not open and ui.shareOpen then ui.setShareOpen(false) end
