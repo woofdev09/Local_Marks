@@ -1,4 +1,4 @@
--- Local Marks  (v1.8, lightweight)
+-- Local Marks  (v1.9, lightweight)
 -- Put symbols above raid/party members (or your target). Only you can see them.
 -- Derived from the local-marker part of Mazrim Raid Frames (MIT licence, see LICENSE.txt).
 -- Folder name must be exactly: Local_Marks
@@ -8,7 +8,7 @@ local ADDON_ID = "Local_Marks"
 local addon = {
   name = "Local Marks",
   author = "Woof & Mazrim",   -- derived from Mazrim Raid Frames (MIT), see LICENSE.txt
-  version = "1.8",
+  version = "1.9",
   -- keep author and desc short: the Addons list shows each on one line and long text overlaps
   desc = "Private marks above raid members. Type 'marks' in chat."
 }
@@ -23,6 +23,7 @@ local TOKEN_RECHECK_MS = 750  -- how long a verified raid slot is trusted
 local PER_FRAME = 10          -- max marks re-positioned per frame
 local IDLE_VISITS = 3         -- off-screen marks are checked this many cycles less often
 local RISE_MIN, RISE_MAX, RISE_STEP, RISE_DEFAULT = 30, 250, 6, 90
+local SCALE_MIN, SCALE_MAX, SCALE_STEP, SCALE_DEFAULT = 50, 250, 10, 100   -- mark size, % of PX
 
 -- ========================= MARK SHAPES =========================
 -- id: unique name | code: 2-letter name used in shared messages (unique) | label: shown in the panel
@@ -199,13 +200,17 @@ local function buildRects(def)
   def.rects = rects
 end
 
+-- Screen pixels per mark pixel over players, after the Bigger/Smaller scale.
+local markPx = PX
+
 -- size = grid the mark was drawn on (11 or 15). Marks are centred over the player and
--- bigger ones grow upward, so their bottom edge sits where an 11x11 mark's does.
+-- grow upward (bigger drawings or a bigger scale), so their bottom edge always sits
+-- where an unscaled 11x11 mark's does.
 local function setSize(def, size)
   def.size = size
-  def.extent = size * PX + 4
+  def.extent = math.ceil(size * markPx) + 4
   def.half = math.floor(def.extent / 2)
-  def.lift = (size - GRID) * PX
+  def.lift = math.floor(size * markPx + 0.5) - GRID * PX
 end
 
 local BUILTIN_IDS = {}
@@ -239,7 +244,10 @@ local function paintRects(h, parent, def, ox, oy, px, layer)
       call(part, "SetColor", ink[1], ink[2], ink[3], 1)
       inks[i] = ink
     end
-    placePart(part, parent, ox + (r.x - 1) * px, oy + (r.y - 1) * px, r.w * px, r.h * px)
+    -- round the edges, not the sizes, so neighbouring rectangles never gap at odd scales
+    local x0, y0 = math.floor((r.x - 1) * px + 0.5), math.floor((r.y - 1) * px + 0.5)
+    local x1, y1 = math.floor((r.x - 1 + r.w) * px + 0.5), math.floor((r.y - 1 + r.h) * px + 0.5)
+    placePart(part, parent, ox + x0, oy + y0, x1 - x0, y1 - y0)
     call(part, "Show", true)
   end
   for n = #rects + 1, h.nparts do call(parts[n], "Show", false) end
@@ -268,7 +276,7 @@ local customRev = 0
 -- File:Write does not create folders, so the .data folder ships with the addon
 -- (with a blank settings.txt, which triggers a one-time copy from addon_settings).
 local DATA_PATH = ADDON_ID .. "/.data/settings.txt"
-local SAVED_KEYS = { "rise", "accept", "btnPos", "custom", "customSeq" }
+local SAVED_KEYS = { "rise", "scale", "accept", "btnPos", "custom", "customSeq" }
 local saveWarned = false
 
 -- Only our own keys, copied, so nothing else ends up in (or aliases) the file.
@@ -363,6 +371,11 @@ local function loadSettings()
   local rise = tonumber(settings.rise)
   if not rise or rise < RISE_MIN or rise > RISE_MAX then rise = RISE_DEFAULT end
   settings.rise = rise
+  local scale = tonumber(settings.scale)
+  if not scale or scale < SCALE_MIN or scale > SCALE_MAX then scale = SCALE_DEFAULT end
+  settings.scale = scale
+  markPx = PX * scale / 100
+  for _, d in ipairs(BUILTIN) do setSize(d, GRID) end
   local a = settings.accept
   settings.accept = not (a == false or a == 0 or a == "false")   -- read shared messages (default on)
   local bp = settings.btnPos
@@ -414,7 +427,7 @@ local function paintSurface(s, def)
     call(s.root, "SetExtent", def.extent, def.extent)
     s.extent = def.extent
   end
-  return paintRects(s, s.root, def, 2, 2, PX, "background")
+  return paintRects(s, s.root, def, 2, 2, markPx, "background")
 end
 
 local function moveSurface(s, x, y)
@@ -696,6 +709,23 @@ local function changeRise(delta)
   for i = 1, #pool do pool[i].x, pool[i].y = nil, nil end
   saveSettings()
   info("Mark height: " .. settings.rise)
+end
+
+local function changeScale(delta)
+  local scale = math.max(SCALE_MIN, math.min(SCALE_MAX, settings.scale + delta))
+  if scale == settings.scale then
+    info(delta > 0 and "Marks are already at the biggest size." or "Marks are already at the smallest size.")
+    return
+  end
+  settings.scale = scale
+  markPx = PX * scale / 100
+  for _, d in ipairs(ALL) do setSize(d, d.size) end
+  for i = 1, #pool do
+    local s = pool[i]
+    s.x, s.y, s.key = nil, nil, nil          -- repaint and re-place at the new size
+  end
+  saveSettings()
+  info("Mark size: " .. scale .. "%")
 end
 
 -- ---------- UI ----------
@@ -1773,7 +1803,8 @@ local function layoutPanel()
   local row2Y = row1Y + 28
   local row3Y = row2Y + 28
   local row4Y = row3Y + 28
-  local hintY = row4Y + 30
+  local row5Y = row4Y + 28
+  local hintY = row5Y + 30
   local H = hintY + 22
   local half = math.floor((W - 24) / 2)
 
@@ -1797,9 +1828,11 @@ local function layoutPanel()
   place(r.clearAll, panel, 16 + half, row1Y)
   place(r.higher, panel, 8, row2Y)
   place(r.lower, panel, 16 + half, row2Y)
-  place(r.share, panel, 8, row3Y)
-  place(r.draw, panel, 16 + half, row3Y)
-  place(r.receive, panel, 8, row4Y)
+  place(r.bigger, panel, 8, row3Y)
+  place(r.smaller, panel, 16 + half, row3Y)
+  place(r.share, panel, 8, row4Y)
+  place(r.draw, panel, 16 + half, row4Y)
+  place(r.receive, panel, 8, row5Y)
   place(ui.hint, panel, 10, hintY)
   panel:SetExtent(W, H)
   ui.panelW = W
@@ -1832,6 +1865,8 @@ local function buildPanel()
     end),
     higher = makeTextButton("lm_higher", panel, 8, 0, half, 24, "Higher", function() changeRise(RISE_STEP) end),
     lower = makeTextButton("lm_lower", panel, 16 + half, 0, half, 24, "Lower", function() changeRise(-RISE_STEP) end),
+    bigger = makeTextButton("lm_bigger", panel, 8, 0, half, 24, "Bigger", function() changeScale(SCALE_STEP) end),
+    smaller = makeTextButton("lm_smaller", panel, 16 + half, 0, half, 24, "Smaller", function() changeScale(-SCALE_STEP) end),
     share = makeTextButton("lm_share_btn", panel, 8, 0, half, 24, "Share...", function()
       ui.setShareOpen(not ui.shareOpen)
     end),

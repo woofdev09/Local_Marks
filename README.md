@@ -20,7 +20,7 @@ Your settings and drawn marks are saved in `Local_Marks/.data/settings.txt` (not
 
 - Click the small **Marks** button (drag it anywhere), or type `marks` in chat.
 - Target a player, then click a mark in the panel.
-- **Clear target** / **Clear all** remove marks. **Higher** / **Lower** move all marks up or down.
+- **Clear target** / **Clear all** remove marks. **Higher** / **Lower** move all marks up or down. **Bigger** / **Smaller** resize all marks (50% to 250%).
 - Marks work on raid/party members, and on anyone while you have them targeted.
 - Marks last until you reload the UI or leave; they are not saved between sessions.
 - The panel shows 5 rows of marks; scroll the mouse wheel over the grid to move one row at a time (a thin bar on the right appears once you have more than fits). The Draw and Share windows scroll the same way.
