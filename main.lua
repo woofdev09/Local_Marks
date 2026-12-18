@@ -1,4 +1,4 @@
--- Local Marks  (v1.11, lightweight)
+-- Local Marks  (v1.12, lightweight)
 -- Put symbols above raid/party members (or your target). Only you can see them.
 -- Derived from the local-marker part of Mazrim Raid Frames (MIT licence, see LICENSE.txt).
 -- Folder name must be exactly: Local_Marks
@@ -8,7 +8,7 @@ local ADDON_ID = "Local_Marks"
 local addon = {
   name = "Local Marks",
   author = "Woof & Mazrim",   -- derived from Mazrim Raid Frames (MIT), see LICENSE.txt
-  version = "1.11",
+  version = "1.12",
   -- keep author and desc short: the Addons list shows each on one line and long text overlaps
   desc = "Private marks above raid members. Type 'marks' in chat."
 }
@@ -2125,6 +2125,10 @@ end
 
 -- ---------- chat: LM1; messages from anyone; commands  marks / marks draw / marks share / marks debug / marks native ----------
 local debugChat = false
+-- Chat comes through the ChatBus addon when it is installed, so other addons that read chat keep
+-- working (the game keeps only one CHAT_MESSAGE callback for all addons). Without ChatBus we hook
+-- CHAT_MESSAGE ourselves. chatBus.bus is the bus while we are registered with it, else nil.
+local chatBus = { bus = nil }
 local function onChat(channel, unit, isHostile, name, message)
   if type(message) ~= "string" then return end
   if debugChat then
@@ -2150,9 +2154,33 @@ local function onChat(channel, unit, isHostile, name, message)
     ui.setShareOpen(not ui.shareOpen)
   elseif msg == "marks debug" then
     debugChat = not debugChat
-    info("chat debug " .. (debugChat and "ON" or "OFF"))
+    info("chat debug " .. (debugChat and "ON" or "OFF") .. ", chat via "
+      .. (chatBus.bus and "ChatBus" or "CHAT_MESSAGE"))
   else
     ui.setOpen(not ui.open)
+  end
+end
+
+local function hookChat()
+  chatBus.bus = nil
+  local okReq, bus = pcall(require, "ChatBus/bus")
+  if okReq and type(bus) == "table" and type(bus.Register) == "function" then
+    local okReg, registered = pcall(bus.Register, ADDON_ID, onChat)
+    if okReg and registered then
+      chatBus.bus = bus
+      return
+    end
+  end
+  api.On("CHAT_MESSAGE", onChat)
+end
+
+local function unhookChat()
+  local bus = chatBus.bus
+  chatBus.bus = nil
+  if bus then
+    pcall(bus.Unregister, ADDON_ID)
+  else
+    api.On("CHAT_MESSAGE", function() end)
   end
 end
 
@@ -2164,7 +2192,7 @@ function addon.OnLoad()
   if not ok then info("could not build the Marks button: " .. tostring(err)) end
   loaded = true
   api.On("UPDATE", onUpdate)
-  api.On("CHAT_MESSAGE", onChat)
+  hookChat()
   api.On("TEAM_MEMBERS_CHANGED", function()
     rosterVersion = rosterVersion + 1
     rosterTimer = TUNE.ROSTER_MS
@@ -2181,7 +2209,7 @@ function addon.OnUnload()
   native.pending = nil
   pcall(function() if native.driver then native.driver:Show(false) end end)
   api.On("UPDATE", function() end)
-  api.On("CHAT_MESSAGE", function() end)
+  unhookChat()
   api.On("TEAM_MEMBERS_CHANGED", function() end)
   pcall(hideAllSurfaces)
   pcall(function()

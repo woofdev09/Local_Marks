@@ -14,6 +14,8 @@ Derived from the local-marker feature of Mazrim Raid Frames (MIT licence, see [L
 2. Add the line `Local_Marks` to `Addon/addons.txt`
 3. Restart the game. The folder name must stay exactly `Local_Marks`.
 
+Optional: install the **ChatBus** addon too. The game gives chat to only one addon at a time, so without it Local Marks and another addon that reads chat can take chat from each other. When ChatBus is installed, Local Marks reads chat through it; when it isn't, Local Marks hooks chat itself as before.
+
 Your settings and drawn marks are saved in `Local_Marks/.data/settings.txt` (not the shared `addon_settings` file). Keep the `.data` folder when you update. If you replace the whole folder, copy `settings.txt` across first. When `settings.txt` is blank, settings from older versions are copied over from `addon_settings` automatically.
 
 ## Use
@@ -57,7 +59,8 @@ Click the text box, press Ctrl+A then Ctrl+C, and paste it into chat.
 
 ## Troubleshooting
 
-- Type `marks debug` in chat: every chat line the add-on sees is echoed, so you can check a shared message arrives whole. Type it again to turn it off.
+- Type `marks debug` in chat: every chat line the add-on sees is echoed, so you can check a shared message arrives whole. It also says whether chat comes through ChatBus or the game's own chat hook. Type it again to turn it off.
+- If `marks` or shared messages stop working while another chat add-on is installed, install ChatBus (see *Install*) so both can read chat.
 - Type `marks native` with a raid member targeted to test the game's own overhead sign 4 through `SetOverHeadMarker("teamN", 4)` (on `api.Unit` or `X2Unit`). You must be raid leader. It reads the sign back about a second later and reports in chat. Running it again on the same person removes the sign.
 - Native game raid marks are not included (add-ons can't set them, and the game already shows them to your raid).
 
